@@ -265,12 +265,18 @@ def main():
     else:
         start, end = previous_week(dt.date.today())
 
+    # An explicit window (--week / --start+--end) is an ad-hoc/back-fill request: skip the
+    # cross-week dedup against state.json and don't update it, so manual re-runs are
+    # repeatable. Only the automatic previous-week run participates in dedup.
+    manual = bool(args.week or (args.start and args.end))
     sys.stderr.write(f"Window (announcement datestamp): {start} .. {end}\n")
+    if manual and not args.dry_run:
+        sys.stderr.write("Explicit window: ignoring state.json dedup, not updating it.\n")
     topics = load_topics(TOPICS_FILE)
     sys.stderr.write(f"Loaded {len(topics)} topic descriptions\n")
 
     processed = set()
-    if not args.dry_run and os.path.exists(STATE_FILE):
+    if not args.dry_run and not manual and os.path.exists(STATE_FILE):
         try:
             processed = set(json.load(open(STATE_FILE)).get("processed_ids", []))
         except (json.JSONDecodeError, OSError):
@@ -365,7 +371,7 @@ def main():
         json.dump(shortlist, fh, indent=2, ensure_ascii=False)
     sys.stderr.write(f"Wrote {out_file}\n")
 
-    if not args.dry_run:
+    if not args.dry_run and not manual:
         state = {
             "last_run": shortlist["generated"],
             "last_window": shortlist["window"],
@@ -400,7 +406,8 @@ def report(sl, topics, ranked, args):
     scores = np.array([r["score"] for r in ranked]) if ranked else np.array([0.0])
     line = "=" * 66
     print(line)
-    print(f" SEMANTIC DRY-RUN  window {w['start']} .. {w['end']}  model {sl['model']}")
+    print(f" SEMANTIC {'DRY-RUN' if args.dry_run else 'RUN'}  window "
+          f"{w['start']} .. {w['end']}  model {sl['model']}")
     print(line)
     print(f" Fetched: {sl['n_fetched']}   group-threshold: {args.group_threshold}")
     print(f" Summarized (top {args.top}): {len(sl['top'])}   overflow: {len(sl['overflow'])}")
