@@ -58,13 +58,64 @@ Design notes:
    can email you about excessive use rather than IP-blocking; it's a courtesy, not
    authentication, and the script still runs without one. `contact_email.txt` is
    gitignored so your address never leaves your machine.
-5. `claude login` (in a normal terminal).
+5. **Log in to Claude** so the digest step can run unattended — see
+   [Authentication](#authentication) below. The short version: run `claude login`
+   from a **plain terminal** (not inside a Claude session), then verify it persists.
 6. Install the schedule:
    ```sh
    cp ~/arxiv-monitor/com.user.arxiv-monitor.plist ~/Library/LaunchAgents/
    launchctl bootstrap gui/`id -u` ~/Library/LaunchAgents/com.user.arxiv-monitor.plist
    launchctl kickstart -k gui/`id -u`/com.user.arxiv-monitor   # test-run now
    ```
+
+## Authentication
+
+The digest step runs `claude` non-interactively (`claude -p`). There is **no API key**:
+it uses your logged-in Claude Code credentials, stored in the macOS **Keychain**. You do
+**not** need to keep any terminal open — a scheduled launchd process reads the Keychain on
+its own.
+
+The one subtlety that causes nearly all the confusion: **log in from a plain shell.** A
+login performed *inside* a running Claude Code session — or in any terminal whose
+environment has been redirected (e.g. a managed/staging setup) — is per-process and will
+**not** persist for an unattended launchd job, even though it appears to work in that
+session.
+
+1. **Open a plain Terminal** (Terminal.app or iTerm). You should see an ordinary shell
+   prompt where typing `whoami` just prints your username. If instead you see the Claude
+   chat interface (boxes, `⏺` blocks), you're inside a Claude session — exit it first with
+   `/exit` (or Ctrl-C twice).
+
+2. **Run the login command.** This is a *shell command*, not text typed into a Claude chat
+   (typing "login" into a chat just makes the assistant ask what you mean):
+   ```sh
+   claude login
+   ```
+   Complete the browser sign-in with your Claude account.
+
+3. **Verify it persists for an unattended process.** Open a *second*, separate plain
+   terminal and run:
+   ```sh
+   claude -p 'say hi'
+   ```
+   It must reply (e.g. "Hi!"), not "Not logged in". Because the credential lives in the
+   Keychain, every new process — including the Monday launchd job — shares it. If this
+   second-terminal check works, you're set; the `launchctl kickstart` above is the final
+   end-to-end confirmation (it should write a digest into `digests/`).
+
+**Runtime requirement:** the credential is in your *login* Keychain, which is unlocked only
+while you are logged in to macOS. So on Monday morning the Mac must be **awake (or wake)
+and logged in** — a locked screen is fine, a logged-out machine is not.
+
+**Troubleshooting — "Not logged in" from a clean second terminal:**
+
+- Confirm the terminal really is plain: `env | grep -iE 'STAGING|ANTHROPIC_BASE_URL'`
+  should print **nothing**. If it prints something, that terminal is redirected to a
+  different backend; the login won't match. Log in from a terminal where this is empty.
+- A login done inside a Claude session won't persist — redo it from a plain shell.
+- If a clean terminal still fails after a fresh `claude login`, your environment may not
+  support non-interactive Keychain access. Fall back to an API key for the digest step:
+  set `ANTHROPIC_API_KEY` and have `run.sh` `export` it before the `claude -p` call.
 
 ## Usage
 
