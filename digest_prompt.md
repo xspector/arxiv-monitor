@@ -3,7 +3,10 @@ papers for an X-ray astronomer (XSPEC / heasoft developer). Work non-interactive
 precisely, and faithfully. Do NOT use web access. Do NOT read files other than the
 one named below. Do NOT modify anything except the single digest file you write.
 
-INPUT — read /Users/kaa/arxiv-monitor/shortlist.json. Fields:
+All file paths below are relative to your current working directory, which is the
+project root (the wrapper script `cd`s into it before invoking you).
+
+INPUT — read shortlist.json. Fields:
 - window.start / window.end : the covered week (Mon..Fri arXiv announcement dates).
 - generated : ISO timestamp of the fetch run (use its date as the digest's date).
 - n_fetched : total astro-ph papers scanned this week.
@@ -13,7 +16,7 @@ INPUT — read /Users/kaa/arxiv-monitor/shortlist.json. Fields:
 - overflow[] : lower-ranked matches — id, title, link, score, primary_topic, assigned_topics.
 
 OUTPUT — write a Markdown file to:
-  /Users/kaa/arxiv-monitor/digests/<window.start>_to_<window.end>.md
+  digests/<window.start>_to_<window.end>.md
 ALWAYS write this file fresh with the Write tool, fully overwriting any existing
 file — never skip on the grounds that it looks already current. Structure exactly:
 
@@ -51,4 +54,4 @@ file — never skip on the grounds that it looks already current. Structure exac
    "_No papers cleared the relevance floor this week._", then the Overflow section.
    Do not fabricate papers or summaries.
 
-When finished, print ONLY the absolute path of the file you wrote — nothing else.
+When finished, print ONLY the path of the file you wrote — nothing else.

@@ -117,6 +117,42 @@ and logged in** — a locked screen is fine, a logged-out machine is not.
   support non-interactive Keychain access. Fall back to an API key for the digest step:
   set `ANTHROPIC_API_KEY` and have `run.sh` `export` it before the `claude -p` call.
 
+## Running on Linux
+
+The Python pipeline is cross-platform; only the scheduler, the wrapper shell, and the
+credential model differ. Ready-to-use files are in [`linux/`](linux/). **These are provided
+untested on Linux** — verify the schedule fires and the digest writes on your machine.
+
+1. **Wrapper:** use `linux/run.sh` (bash) instead of the macOS zsh `run.sh`. It reads the
+   same `--week`/no-arg interface. Override `ARXIV_MONITOR_PY` (e.g. your conda `python3`),
+   `ARXIV_MONITOR_CLAUDE`, or `ARXIV_MONITOR_DIR` if your layout differs.
+
+2. **Schedule** — two options:
+   - **systemd user timer (recommended)** — recovers a run missed while the machine was off
+     (`Persistent=true`), the closest equivalent to launchd:
+     ```sh
+     mkdir -p ~/.config/systemd/user
+     cp linux/arxiv-monitor.{service,timer} ~/.config/systemd/user/
+     systemctl --user daemon-reload
+     systemctl --user enable --now arxiv-monitor.timer
+     loginctl enable-linger "$USER"                 # run without an active login session (servers)
+     systemctl --user start arxiv-monitor.service   # test-run now
+     ```
+   - **cron** — simplest, but does *not* recover missed runs. See `linux/crontab.example`.
+
+3. **GPU:** `embed.py` auto-selects CUDA if available, else CPU (CPU handles a week in a
+   minute or two; no GPU required).
+
+4. **Auth** — the part that differs most from macOS:
+   - **Linux desktop** (browser + keyring): `claude login` works as on macOS; the same
+     "log in from a plain shell" rule and keyring-unlock caveat apply.
+   - **Headless server** (no GUI): the OAuth browser flow is awkward and there may be no
+     unlocked keyring for an unattended job. Use an **API key** instead — set
+     `ANTHROPIC_API_KEY` in the systemd unit (`Environment=...`) or export it in
+     `linux/run.sh` — and the keyring question disappears. When Claude stores credentials in
+     a plain file (`~/.claude/.credentials.json`), an unattended job can also read them with
+     no GUI-login requirement, which is simpler than macOS.
+
 ## Usage
 
 Run the whole pipeline manually:

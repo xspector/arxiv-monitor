@@ -1,0 +1,8 @@
+# Cron alternative to the systemd timer. Install with `crontab -e` and add the line below.
+#
+# NOTE: cron does NOT run a job that was missed while the machine was off or asleep.
+# If the box isn't always on, prefer the systemd timer (Persistent=true recovers misses).
+#
+# Field order: minute hour day-of-month month day-of-week  (day-of-week: 1 = Monday)
+
+0 8 * * 1 $HOME/arxiv-monitor/linux/run.sh >> $HOME/arxiv-monitor/logs/cron.log 2>&1

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# arXiv weekly monitor — fetch + semantic rank, then headless-Claude digest (Linux).
+# Run by cron or a systemd user timer (see arxiv-monitor.{service,timer} in this dir).
+#
+# Override these with environment variables if your layout differs:
+#   ARXIV_MONITOR_DIR     project root            (default: ~/arxiv-monitor)
+#   ARXIV_MONITOR_PY      python interpreter      (default: python3 on PATH)
+#   ARXIV_MONITOR_CLAUDE  claude CLI              (default: claude on PATH)
+
+MON="${ARXIV_MONITOR_DIR:-$HOME/arxiv-monitor}"
+PY="${ARXIV_MONITOR_PY:-python3}"
+CLAUDE="${ARXIV_MONITOR_CLAUDE:-claude}"
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+# Lets the headless digest step run even if launched from a Claude session.
+unset CLAUDECODE
+
+# Headless server with no browser/keyring? Authenticate the digest step with an API
+# key instead of `claude login` — uncomment and set, or put it in the systemd unit:
+# export ANTHROPIC_API_KEY="sk-ant-..."
+
+mkdir -p "$MON/logs" "$MON/digests"
+cd "$MON" || exit 1
+TS="$(date +%Y%m%dT%H%M%S)"
+echo "=== run $TS ===" >> "$MON/logs/run.log"
+
+# Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
+WEEK_ARG=()
+[ -n "${1:-}" ] && WEEK_ARG=(--week "$1")
+
+"$PY" "$MON/fetch.py" "${WEEK_ARG[@]}" >> "$MON/logs/fetch_$TS.log" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "$(date): fetch.py failed (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
+    >> "$MON/logs/run.log"
+  exit "$rc"
+fi
+
+"$CLAUDE" -p "$(cat "$MON/digest_prompt.md")" \
+  --permission-mode acceptEdits \
+  --allowedTools "Read Write" \
+  --add-dir "$MON" \
+  >> "$MON/logs/digest_$TS.log" 2>&1
+rc=$?
+echo "$(date): digest step rc=$rc (see logs/digest_$TS.log)" >> "$MON/logs/run.log"
+exit "$rc"
