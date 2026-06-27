@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""arXiv weekly monitor — fetch + local semantic ranking (SPECTER2).
+
+Pulls one week of astro-ph (incl. cross-lists) from arXiv OAI-PMH, embeds every
+title+abstract locally with SPECTER2, scores each paper by cosine similarity to
+the natural-language topic descriptions in topics.md, and writes shortlist.json
+for the scheduled agent to summarize. Fully local, no API key. Embeddings are
+cached by arXiv id so re-runs (e.g. tuning thresholds) don't re-embed.
+
+Usage:
+    fetch.py                                    # previous Mon-Fri; writes state + shortlist
+    fetch.py --dry-run                          # writes nothing to state; prints calibration report
+    fetch.py --dry-run --start D --end D        # target a specific window (YYYY-MM-DD)
+    fetch.py --top 30 --summary-floor 0.62 --overflow-floor 0.50
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOPICS_FILE = os.path.join(HERE, "topics.md")
+STATE_FILE = os.path.join(HERE, "state.json")
+SHORTLIST_FILE = os.path.join(HERE, "shortlist.json")
+SHORTLIST_DRYRUN = os.path.join(HERE, "shortlist.dryrun.json")
+CACHE_FILE = os.path.join(HERE, "embeddings_cache.npz")
+
+OAI_ENDPOINT = "https://export.arxiv.org/oai2"
+OAI_SET = "physics:astro-ph"
+OAI_PREFIX = "arXiv"
+
+
+def _arxiv_user_agent():
+    """arXiv asks harvesting clients to identify themselves with a contact email so
+    they can reach you about excessive use instead of silently IP-blocking. Sourced
+    from the ARXIV_CONTACT_EMAIL env var, else a local (gitignored) contact_email.txt.
+    """
+    email = os.environ.get("ARXIV_CONTACT_EMAIL", "").strip()
+    if not email:
+        path = os.path.join(HERE, "contact_email.txt")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                email = fh.read().strip()
+    if email:
+        return f"arxiv-monitor/1.0 (mailto:{email})"
+    sys.stderr.write("NOTE: no arXiv contact email set (ARXIV_CONTACT_EMAIL env var "
+                     "or contact_email.txt) — see README. Proceeding without one.\n")
+    return "arxiv-monitor/1.0"
+
+
+USER_AGENT = _arxiv_user_agent()
+
+TOP_N = 25
+GROUP_Z = 1.5                 # min per-topic z-score for a paper to be filed under a topic
+ASSIGN_FLOOR = 0.30           # min centered-cosine for a SECONDARY topic to attach (primary always kept)
+SUMMARY_FLOOR = 0.40          # min centered-cosine to earn a full summary
+OVERFLOW_FLOOR = 0.33         # min centered-cosine to appear in overflow at all
+PAGE_SLEEP = 3.0
+MAX_503_RETRIES = 6
+
+OAI_NS = "{http://www.openarchives.org/OAI/2.0/}"
+ARX_NS = "{http://arxiv.org/OAI/arXiv/}"
+
+
+# --------------------------------------------------------------------------- #
+# Date window
+# --------------------------------------------------------------------------- #
+def previous_week(ref):
+    this_monday = ref - dt.timedelta(days=ref.weekday())
+    prev_monday = this_monday - dt.timedelta(days=7)
+    return prev_monday, prev_monday + dt.timedelta(days=4)
+
+
+# --------------------------------------------------------------------------- #
+# Topic descriptions (semantic anchors)
+# --------------------------------------------------------------------------- #
+def load_topics(path):
+    """Parse 'Name: description' (with indented continuation lines) -> [(name, desc)]."""
+    topics = []
+    cur_name, cur_desc = None, []
+
+    def commit():
+        nonlocal cur_name, cur_desc
+        if cur_name and cur_desc:
+            topics.append((cur_name, " ".join(cur_desc).strip()))
+        cur_name, cur_desc = None, []
+
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                commit()
+                continue
+            if raw[:1].isspace() and cur_name:          # continuation line
+                cur_desc.append(stripped)
+            elif ":" in raw:
+                commit()
+                name, desc = raw.split(":", 1)
+                cur_name, cur_desc = name.strip(), [desc.strip()]
+    commit()
+    if not topics:
+        sys.exit(f"No topics parsed from {path}")
+    return topics
+
+
+# --------------------------------------------------------------------------- #
+# OAI-PMH harvest
+# --------------------------------------------------------------------------- #
+def oai_request(params):
+    url = OAI_ENDPOINT + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(MAX_503_RETRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 503:
+                wait = int(e.headers.get("Retry-After", 20))
+                sys.stderr.write(f"  arXiv 503; sleeping {wait}s "
+                                 f"(retry {attempt + 1}/{MAX_503_RETRIES})\n")
+                time.sleep(wait)
+                continue
+            raise
+    raise RuntimeError("arXiv OAI: exhausted 503 retries")
+
+
+def harvest(start, end):
+    params = {
+        "verb": "ListRecords", "set": OAI_SET, "metadataPrefix": OAI_PREFIX,
+        "from": start.isoformat(), "until": end.isoformat(),
+    }
+    page = 0
+    while True:
+        page += 1
+        sys.stderr.write(f"  fetching OAI page {page}...\n")
+        root = ET.fromstring(oai_request(params))
+
+        err = root.find(f"{OAI_NS}error")
+        if err is not None:
+            if err.get("code", "") == "noRecordsMatch":
+                return
+            raise RuntimeError(f"OAI error [{err.get('code')}]: {err.text}")
+
+        lr = root.find(f"{OAI_NS}ListRecords")
+        if lr is None:
+            return
+        for rec in lr.findall(f"{OAI_NS}record"):
+            parsed = parse_record(rec)
+            if parsed:
+                yield parsed
+
+        token_el = lr.find(f"{OAI_NS}resumptionToken")
+        token = token_el.text.strip() if token_el is not None and token_el.text else ""
+        if not token:
+            return
+        params = {"verb": "ListRecords", "resumptionToken": token}
+        time.sleep(PAGE_SLEEP)
+
+
+def parse_record(rec):
+    header = rec.find(f"{OAI_NS}header")
+    if header is not None and header.get("status") == "deleted":
+        return None
+    datestamp = header.findtext(f"{OAI_NS}datestamp", "") if header is not None else ""
+
+    md = rec.find(f"{OAI_NS}metadata")
+    arx = md.find(f"{ARX_NS}arXiv") if md is not None else None
+    if arx is None:
+        return None
+
+    arxiv_id = arx.findtext(f"{ARX_NS}id", "").strip()
+    authors = []
+    authors_el = arx.find(f"{ARX_NS}authors")
+    if authors_el is not None:
+        for a in authors_el.findall(f"{ARX_NS}author"):
+            full = (a.findtext(f"{ARX_NS}forenames", "").strip() + " "
+                    + a.findtext(f"{ARX_NS}keyname", "").strip()).strip()
+            if full:
+                authors.append(full)
+
+    return {
+        "id": arxiv_id,
+        "title": norm_ws(arx.findtext(f"{ARX_NS}title", "")),
+        "abstract": norm_ws(arx.findtext(f"{ARX_NS}abstract", "")),
+        "authors": authors,
+        "categories": arx.findtext(f"{ARX_NS}categories", "").split(),
+        "created": arx.findtext(f"{ARX_NS}created", "").strip(),
+        "updated": arx.findtext(f"{ARX_NS}updated", "").strip(),
+        "datestamp": datestamp,
+        "link": f"https://arxiv.org/abs/{arxiv_id}",
+    }
+
+
+def norm_ws(text):
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+# --------------------------------------------------------------------------- #
+# Embedding cache (by arXiv id)
+# --------------------------------------------------------------------------- #
+def load_cache(path):
+    import numpy as np
+    if not os.path.exists(path):
+        return {}
+    try:
+        npz = np.load(path, allow_pickle=False)
+        return dict(zip(npz["ids"].tolist(), npz["vecs"]))
+    except Exception:
+        return {}
+
+
+def save_cache(path, cache):
+    import numpy as np
+    if not cache:
+        return
+    ids = list(cache.keys())
+    np.savez(path, ids=np.array(ids), vecs=np.vstack([cache[i] for i in ids]))
+
+
+def format_paper(rec, sep):
+    return f"{rec['title']}{sep}{rec['abstract']}"
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--week", metavar="YYYY-MM-DD",
+                    help="cover the Mon-Fri week containing this date (snaps to its "
+                         "Monday); default is the previous week")
+    ap.add_argument("--start", help="explicit window start (overrides --week)")
+    ap.add_argument("--end", help="explicit window end (overrides --week)")
+    ap.add_argument("--top", type=int, default=TOP_N,
+                    help=f"max papers to fully summarize (default {TOP_N})")
+    ap.add_argument("--group-threshold", type=float, default=GROUP_Z,
+                    help="min per-topic z-score to file a paper under a topic")
+    ap.add_argument("--summary-floor", type=float, default=SUMMARY_FLOOR,
+                    help="min centered-cosine score to be eligible for a full summary")
+    ap.add_argument("--overflow-floor", type=float, default=OVERFLOW_FLOOR,
+                    help="min centered-cosine score to appear in the overflow list at all")
+    args = ap.parse_args()
+    if args.top < 1:
+        ap.error("--top must be >= 1")
+
+    if args.start and args.end:
+        start, end = dt.date.fromisoformat(args.start), dt.date.fromisoformat(args.end)
+    elif args.week:
+        d = dt.date.fromisoformat(args.week)
+        start = d - dt.timedelta(days=d.weekday())          # snap to that week's Monday
+        end = start + dt.timedelta(days=4)
+        if d.weekday() != 0:
+            sys.stderr.write(f"--week {args.week} is not a Monday; using its week "
+                             f"{start}..{end}\n")
+    else:
+        start, end = previous_week(dt.date.today())
+
+    sys.stderr.write(f"Window (announcement datestamp): {start} .. {end}\n")
+    topics = load_topics(TOPICS_FILE)
+    sys.stderr.write(f"Loaded {len(topics)} topic descriptions\n")
+
+    processed = set()
+    if not args.dry_run and os.path.exists(STATE_FILE):
+        try:
+            processed = set(json.load(open(STATE_FILE)).get("processed_ids", []))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    # Harvest
+    records = {}
+    try:
+        for rec in harvest(start, end):
+            if rec["id"]:
+                records[rec["id"]] = rec
+    except Exception as e:
+        sys.stderr.write(f"FETCH FAILED: {e}\n")
+        sys.exit(2)
+    recs = list(records.values())
+    n_fetched = len(recs)
+    sys.stderr.write(f"Fetched {n_fetched} unique records\n")
+    if n_fetched == 0:
+        sys.exit("No records in window.")
+
+    # Embed (papers via cache, anchors fresh)
+    import numpy as np
+    import embed as emb
+    cache = load_cache(CACHE_FILE)
+    missing = [r for r in recs if r["id"] not in cache]
+    if missing:
+        sys.stderr.write(f"Embedding {len(missing)} new papers "
+                         f"({n_fetched - len(missing)} cached)...\n")
+        sep = emb.sep_token()
+        vecs = emb.embed([format_paper(r, sep) for r in missing])
+        for r, v in zip(missing, vecs):
+            cache[r["id"]] = v
+        save_cache(CACHE_FILE, cache)
+    paper_mat = np.vstack([cache[r["id"]] for r in recs])
+
+    sys.stderr.write("Embedding topic anchors...\n")
+    anchor_mat = emb.embed([f"{name}. {desc}" for name, desc in topics])
+
+    # Mean-center to counter embedding anisotropy. Raw SPECTER2 cosine is ~0.9 for
+    # everything (no discrimination) and lets abstract "methods" anchors pull in
+    # off-domain cosmology/GW papers. Centering on the week's corpus mean makes
+    # cosine discriminative; per-topic z-scores then balance anchors so no single
+    # topic dominates topic assignment. (Verified: off-domain top-15 7/15 -> 0/15.)
+    mu = paper_mat.mean(axis=0, keepdims=True)
+    Pc = paper_mat - mu
+    Pc /= (np.linalg.norm(Pc, axis=1, keepdims=True) + 1e-9)
+    Ac = anchor_mat - mu
+    Ac /= (np.linalg.norm(Ac, axis=1, keepdims=True) + 1e-9)
+    cen = Pc @ Ac.T                                       # (N, T) centered cosine
+    zc = (cen - cen.mean(axis=0, keepdims=True)) / (cen.std(axis=0, keepdims=True) + 1e-9)
+
+    # Score = best centered-cosine over topics; assignment = topics where the
+    # paper is a per-topic z-score outlier (>= group-threshold).
+    results = []
+    for i, r in enumerate(recs):
+        order = np.argsort(-cen[i])
+        best = int(order[0])
+        # Primary is always kept; a secondary topic attaches only if the paper is a
+        # per-topic z-outlier AND absolutely related (>= ASSIGN_FLOOR). Without the
+        # absolute floor, broad "name-dropping" abstracts attach to ~everything.
+        assigned = [(topics[best][0], round(float(cen[i, best]), 4))]
+        for j in order[1:]:
+            if zc[i, j] >= args.group_threshold and cen[i, j] >= ASSIGN_FLOOR:
+                assigned.append((topics[j][0], round(float(cen[i, j]), 4)))
+        results.append(dict(
+            r, score=round(float(cen[i, best]), 4),
+            primary_topic=topics[best][0], assigned_topics=assigned,
+        ))
+
+    fresh = [r for r in results if r["id"] not in processed]
+    ranked = sorted(fresh, key=lambda r: r["score"], reverse=True)
+
+    above_s = [r for r in ranked
+               if args.summary_floor is None or r["score"] >= args.summary_floor]
+    top = above_s[:args.top]
+    top_ids = {r["id"] for r in top}
+    overflow = [r for r in ranked if r["id"] not in top_ids
+                and (args.overflow_floor is None or r["score"] >= args.overflow_floor)]
+
+    shortlist = {
+        "generated": dt.datetime.now().isoformat(timespec="seconds"),
+        "window": {"start": start.isoformat(), "end": end.isoformat()},
+        "model": emb.MODEL,
+        "n_fetched": n_fetched,
+        "n_matched": len(top) + len(overflow),
+        "top": [project_top(m) for m in top],
+        "overflow": [project_overflow(m) for m in overflow],
+    }
+
+    out_file = SHORTLIST_DRYRUN if args.dry_run else SHORTLIST_FILE
+    with open(out_file, "w", encoding="utf-8") as fh:
+        json.dump(shortlist, fh, indent=2, ensure_ascii=False)
+    sys.stderr.write(f"Wrote {out_file}\n")
+
+    if not args.dry_run:
+        state = {
+            "last_run": shortlist["generated"],
+            "last_window": shortlist["window"],
+            "processed_ids": sorted(processed | top_ids | {m["id"] for m in overflow}),
+        }
+        json.dump(state, open(STATE_FILE, "w"), indent=2)
+        sys.stderr.write(f"Updated {STATE_FILE}\n")
+
+    report(shortlist, topics, ranked, args)
+
+
+def project_top(m):
+    return {
+        "id": m["id"], "title": m["title"], "authors": m["authors"],
+        "abstract": m["abstract"], "link": m["link"], "categories": m["categories"],
+        "created": m["created"], "score": m["score"],
+        "primary_topic": m["primary_topic"], "assigned_topics": m["assigned_topics"],
+    }
+
+
+def project_overflow(m):
+    return {
+        "id": m["id"], "title": m["title"], "link": m["link"],
+        "score": m["score"], "primary_topic": m["primary_topic"],
+        "assigned_topics": m["assigned_topics"],
+    }
+
+
+def report(sl, topics, ranked, args):
+    import numpy as np
+    w = sl["window"]
+    scores = np.array([r["score"] for r in ranked]) if ranked else np.array([0.0])
+    line = "=" * 66
+    print(line)
+    print(f" SEMANTIC DRY-RUN  window {w['start']} .. {w['end']}  model {sl['model']}")
+    print(line)
+    print(f" Fetched: {sl['n_fetched']}   group-threshold: {args.group_threshold}")
+    print(f" Summarized (top {args.top}): {len(sl['top'])}   overflow: {len(sl['overflow'])}")
+    print(f" summary-floor: {args.summary_floor}   overflow-floor: {args.overflow_floor}")
+
+    print("\n Similarity-score distribution (max-topic score per paper):")
+    for p in (50, 75, 90, 95, 99):
+        print(f"   p{p:<2} = {np.percentile(scores, p):.3f}")
+    print(f"   max = {scores.max():.3f}   min = {scores.min():.3f}")
+
+    print(f"\n Papers filed per topic (sim >= {args.group_threshold}):")
+    counts = {name: 0 for name, _ in topics}
+    for r in ranked:
+        for name, _ in r["assigned_topics"]:
+            counts[name] += 1
+    for name, c in sorted(counts.items(), key=lambda kv: kv[1], reverse=True):
+        print(f"   {c:4d}  {name:<32} {'#' * min(c, 50)}")
+
+    print(f"\n Top {len(sl['top'])} by similarity:")
+    for i, m in enumerate(sl["top"], 1):
+        tops = ", ".join(f"{n}:{s}" for n, s in m["assigned_topics"][:3]) \
+            or f"(none>={args.group_threshold}; best {m['primary_topic']})"
+        print(f"  {i:2d}. {m['score']:.3f}  {trunc(m['title'], 66)}")
+        print(f"       {tops}")
+
+    if len(ranked) > len(sl["top"]):
+        print("\n Just below the cap (calibration aid):")
+        for m in ranked[len(sl["top"]):len(sl["top"]) + 5]:
+            print(f"   {m['score']:.3f}  {trunc(m['title'], 70)}")
+    print(line)
+
+
+def trunc(s, n):
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+if __name__ == "__main__":
+    main()

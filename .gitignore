@@ -1,0 +1,14 @@
+# Personal / local config
+contact_email.txt
+
+# Generated data / runtime artifacts
+__pycache__/
+*.pyc
+*.pyo
+embeddings_cache.npz
+shortlist.json
+shortlist.dryrun.json
+state.json
+fetch.err
+digests/
+logs/

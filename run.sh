@@ -1,0 +1,39 @@
+#!/bin/zsh
+# arXiv weekly monitor — fetch + semantic rank, then headless-Claude digest.
+# Invoked by launchd every Monday 08:00 (com.user.arxiv-monitor). Fully local; the
+# digest step uses the logged-in Claude Code auth, so NO ANTHROPIC_API_KEY is needed.
+
+MON="$HOME/arxiv-monitor"
+PY="/opt/miniconda3/bin/python"
+CLAUDE="$HOME/.local/bin/claude"
+export PATH="/opt/homebrew/bin:$HOME/.local/bin:/opt/miniconda3/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Defensive: allow the headless digest step even if invoked from a Claude session.
+unset CLAUDECODE
+
+mkdir -p "$MON/logs" "$MON/digests"
+cd "$MON" || exit 1
+TS="$(date +%Y%m%dT%H%M%S)"
+echo "=== run $TS ===" >> "$MON/logs/run.log"
+
+# 1) Deterministic fetch + local SPECTER2 ranking -> shortlist.json (+ state.json).
+#    Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
+typeset -a WEEK_ARG
+WEEK_ARG=()
+[ -n "$1" ] && WEEK_ARG=(--week "$1")
+"$PY" "$MON/fetch.py" "${WEEK_ARG[@]}" >> "$MON/logs/fetch_$TS.log" 2>&1
+rc=$?
+if [ $rc -ne 0 ]; then
+  echo "$(date): fetch.py failed (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
+    >> "$MON/logs/run.log"
+  exit $rc
+fi
+
+# 2) Headless Claude writes the grouped Markdown digest from shortlist.json.
+"$CLAUDE" -p "$(cat "$MON/digest_prompt.md")" \
+  --permission-mode acceptEdits \
+  --allowedTools "Read Write" \
+  --add-dir "$MON" \
+  >> "$MON/logs/digest_$TS.log" 2>&1
+rc=$?
+echo "$(date): digest step rc=$rc (see logs/digest_$TS.log)" >> "$MON/logs/run.log"
+exit $rc
