@@ -34,6 +34,18 @@ file — never skip on the grounds that it looks already current. Structure exac
    matters for this topic. Base it ONLY on the abstract — do not invent or infer
    findings beyond it. Concise, technical, no filler, no hype.>
 
+   FIGURE (optional): if the paper has a non-empty `figures` array, each entry has
+   `caption`, `read_path` (view the image with the Read tool), and `embed_path` (use
+   THIS in the Markdown link). Procedure, to keep image-reads few:
+   1. From the CAPTIONS alone, pick the single most promising candidate — prefer a
+      key-result plot or a clear schematic; avoid tables, instrument/calibration
+      diagrams, and near-empty sky maps.
+   2. VIEW just that one (Read its `read_path`) to confirm it is clear and informative.
+   3. If it is, embed it on its own line right after the summary paragraph:
+      `![<trimmed caption>](<embed_path>)`. If it's poor, try the next-best caption (view
+      it), or embed NONE. Never embed more than one, and only ever use an `embed_path`
+      from the array — never invent a path.
+
    If the paper has assigned_topics beyond its primary, end the paragraph with a new
    italic line listing AT MOST the 3 highest-scoring other assigned topics:
    _Also relevant to: <up to 3 topic names>._  Omit the line if there are none.

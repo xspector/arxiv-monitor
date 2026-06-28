@@ -23,8 +23,9 @@ is the digest-writing step, which uses your logged-in Claude Code CLI.
 ```
 launchd (Mon 08:00)
   └─ run.sh
-       ├─ fetch.py   → OAI-PMH harvest → SPECTER2 embed + centered-cosine rank → shortlist.json
-       └─ claude -p  → reads shortlist.json + digest_prompt.md → digests/<week>.md
+       ├─ fetch.py    → OAI-PMH harvest → SPECTER2 embed + centered-cosine rank → shortlist.json
+       ├─ figures.py  → candidate figures+captions from each paper's arXiv HTML → shortlist.json
+       └─ claude -p   → reads shortlist.json + digest_prompt.md, picks/embeds a figure → digests/<week>.md
 ```
 
 Design notes:
@@ -195,12 +196,30 @@ Tuning knobs (constants near the top of `fetch.py`, most also CLI flags):
 | `GROUP_Z` | 1.5 | per-topic z-score to file a paper under a topic |
 | `ASSIGN_FLOOR` | 0.30 | min similarity for a secondary topic to attach |
 
+## Figures
+
+The digest embeds up to one figure per paper. `figures.py` (run between `fetch.py` and the
+digest step) pulls candidate figures + captions from each shortlisted paper's arXiv HTML
+build (with an `ar5iv` fallback) into `digests/figures/<id>/` and records them in
+`shortlist.json`. The digest agent then picks the most illustrative candidate by caption,
+visually verifies it, and embeds it — or embeds none, so you only get figures worth showing.
+
+- Stdlib only; no extra dependencies.
+- Papers without an HTML build (often the very newest, or older pre-LaTeXML papers) get no
+  figure — typically ~90% coverage of candidates, fewer actually embedded.
+- `N_CANDIDATES` in `figures.py` (default 3) trades quality against runtime: the digest step
+  views images, so more candidates = a slower, costlier Monday run.
+- Images are stored locally and gitignored. arXiv figures are author-copyrighted under
+  arXiv's licence — embedding them in your **personal** digest is fine, but don't publish or
+  commit them.
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `fetch.py` | OAI-PMH harvest, semantic ranking → `shortlist.json` |
 | `embed.py` | Local SPECTER2 embedding wrapper |
+| `figures.py` | Pulls candidate figures from arXiv HTML for the digest agent to pick from |
 | `topics.md` | Topic descriptions (semantic anchors) |
 | `digest_prompt.md` | Instructions for the headless Claude digest step |
 | `run.sh` | Wrapper: fetch then digest (run by launchd) |

@@ -28,6 +28,10 @@ if [ $rc -ne 0 ]; then
   exit $rc
 fi
 
+# 1b) Best-effort: fetch candidate figures for the shortlisted papers (non-fatal).
+"$PY" "$MON/figures.py" >> "$MON/logs/figures_$TS.log" 2>&1 \
+  || echo "$(date): figures.py failed (non-fatal); see logs/figures_$TS.log" >> "$MON/logs/run.log"
+
 # 2) Headless Claude writes the grouped Markdown digest from shortlist.json.
 "$CLAUDE" -p "$(cat "$MON/digest_prompt.md")" \
   --permission-mode acceptEdits \
