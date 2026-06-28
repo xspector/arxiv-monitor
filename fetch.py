@@ -61,6 +61,8 @@ USER_AGENT = _arxiv_user_agent()
 TOP_N = 25
 GROUP_Z = 1.5                 # min per-topic z-score for a paper to be filed under a topic
 ASSIGN_FLOOR = 0.30           # min centered-cosine for a SECONDARY topic to attach (primary always kept)
+PRIORITY_K = 3                # guaranteed summaries per '*'-marked priority topic
+PRIORITY_FLOOR = 0.35         # min centered-cosine for a priority-topic paper to be guaranteed
 SUMMARY_FLOOR = 0.40          # min centered-cosine to earn a full summary
 OVERFLOW_FLOOR = 0.33         # min centered-cosine to appear in overflow at all
 PAGE_SLEEP = 3.0
@@ -83,15 +85,19 @@ def previous_week(ref):
 # Topic descriptions (semantic anchors)
 # --------------------------------------------------------------------------- #
 def load_topics(path):
-    """Parse 'Name: description' (with indented continuation lines) -> [(name, desc)]."""
+    """Parse 'Name: description' (indented continuation lines allowed) -> [(name, desc, priority)].
+
+    A leading '*' on the topic name marks a PRIORITY topic; the '*' is stripped from the
+    name used for the anchor and grouping.
+    """
     topics = []
-    cur_name, cur_desc = None, []
+    cur_name, cur_desc, cur_prio = None, [], False
 
     def commit():
-        nonlocal cur_name, cur_desc
+        nonlocal cur_name, cur_desc, cur_prio
         if cur_name and cur_desc:
-            topics.append((cur_name, " ".join(cur_desc).strip()))
-        cur_name, cur_desc = None, []
+            topics.append((cur_name, " ".join(cur_desc).strip(), cur_prio))
+        cur_name, cur_desc, cur_prio = None, [], False
 
     with open(path, encoding="utf-8") as fh:
         for raw in fh:
@@ -104,7 +110,9 @@ def load_topics(path):
             elif ":" in raw:
                 commit()
                 name, desc = raw.split(":", 1)
-                cur_name, cur_desc = name.strip(), [desc.strip()]
+                name = name.strip()
+                cur_prio = name.startswith("*")
+                cur_name, cur_desc = name.lstrip("*").strip(), [desc.strip()]
     commit()
     if not topics:
         sys.exit(f"No topics parsed from {path}")
@@ -313,7 +321,7 @@ def main():
     paper_mat = np.vstack([cache[r["id"]] for r in recs])
 
     sys.stderr.write("Embedding topic anchors...\n")
-    anchor_mat = emb.embed([f"{name}. {desc}" for name, desc in topics])
+    anchor_mat = emb.embed([f"{name}. {desc}" for name, desc, _ in topics])
 
     # Mean-center to counter embedding anisotropy. Raw SPECTER2 cosine is ~0.9 for
     # everything (no discrimination) and lets abstract "methods" anchors pull in
@@ -352,6 +360,27 @@ def main():
     above_s = [r for r in ranked
                if args.summary_floor is None or r["score"] >= args.summary_floor]
     top = above_s[:args.top]
+    base_n = len(top)
+
+    # Priority topics (marked '*' in topics.md): guarantee up to PRIORITY_K papers whose
+    # primary topic is a priority topic and which clear PRIORITY_FLOOR, even if the global
+    # cap would drop them. Added on top of the global selection.
+    priority_names = {name for name, _, prio in topics if prio}
+    if priority_names:
+        chosen = {r["id"] for r in top}
+        have = {n: sum(1 for x in top if x["primary_topic"] == n) for n in priority_names}
+        for r in ranked:
+            n = r["primary_topic"]
+            if (n in priority_names and r["id"] not in chosen
+                    and r["score"] >= PRIORITY_FLOOR and have[n] < PRIORITY_K):
+                top.append(r)
+                chosen.add(r["id"])
+                have[n] += 1
+        top.sort(key=lambda r: r["score"], reverse=True)
+    if len(top) > base_n:
+        sys.stderr.write(f"Priority: guaranteed {len(top) - base_n} extra paper(s) for "
+                         f"{', '.join(sorted(priority_names))}.\n")
+
     top_ids = {r["id"] for r in top}
     overflow = [r for r in ranked if r["id"] not in top_ids
                 and (args.overflow_floor is None or r["score"] >= args.overflow_floor)]
@@ -410,7 +439,9 @@ def report(sl, topics, ranked, args):
           f"{w['start']} .. {w['end']}  model {sl['model']}")
     print(line)
     print(f" Fetched: {sl['n_fetched']}   group-threshold: {args.group_threshold}")
-    print(f" Summarized (top {args.top}): {len(sl['top'])}   overflow: {len(sl['overflow'])}")
+    extra = " +priority" if len(sl["top"]) > args.top else ""
+    print(f" Summarized: {len(sl['top'])} (cap {args.top}{extra})   "
+          f"overflow: {len(sl['overflow'])}")
     print(f" summary-floor: {args.summary_floor}   overflow-floor: {args.overflow_floor}")
 
     print("\n Similarity-score distribution (max-topic score per paper):")
@@ -419,7 +450,7 @@ def report(sl, topics, ranked, args):
     print(f"   max = {scores.max():.3f}   min = {scores.min():.3f}")
 
     print(f"\n Papers filed per topic (sim >= {args.group_threshold}):")
-    counts = {name: 0 for name, _ in topics}
+    counts = {name: 0 for name, _, _ in topics}
     for r in ranked:
         for name, _ in r["assigned_topics"]:
             counts[name] += 1

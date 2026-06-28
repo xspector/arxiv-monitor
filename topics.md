@@ -10,6 +10,9 @@
 #   - Write descriptions the way you'd describe the topic to a colleague. Name the
 #     physics, the methods, and (where it matters) what to EXCLUDE -- the model
 #     uses negative phrasing too (e.g. "not generic cosmology").
+#   - PRIORITY: prefix a topic name with '*' to prioritize it. Its top papers (up to
+#     PRIORITY_K, above PRIORITY_FLOOR in fetch.py) are guaranteed a full summary each
+#     week, even if the global top-N would otherwise edge them out.
 #   - Lines starting with # are comments. Blank lines separate topics.
 #
 # Starter descriptions across X-ray / high-energy astrophysics and astrostatistics.
@@ -91,7 +94,7 @@ Gamma-ray bursts: Gamma-ray bursts and their afterglows — prompt emission, X-r
 Supernova remnants: Supernova remnants in X-rays — shock-heated thermal plasma, nonthermal
   synchrotron emission, abundance and ionization-state mapping, and remnant dynamics.
 
-Galaxy clusters (X-ray): X-ray studies of galaxy clusters and the intracluster medium —
+*Galaxy clusters (X-ray): X-ray studies of galaxy clusters and the intracluster medium —
   cool cores, cooling flows, metal enrichment, turbulence and bulk motions, and cluster
   outskirts; high-resolution XRISM/Resolve cluster spectroscopy.
 
