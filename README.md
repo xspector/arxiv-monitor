@@ -2,7 +2,7 @@
 
 Automated weekly digest of new arXiv high-energy-astrophysics papers, ranked by
 **local semantic similarity** to your research interests. Runs every Monday morning
-on your Mac — **no API key**.
+on your Mac — **no API key**. A Linux port (cron / systemd) is included but **untested**.
 
 ## What it does
 
@@ -13,7 +13,8 @@ Each Monday at 08:00 it:
 2. Embeds every title+abstract locally with **SPECTER2** and ranks them by similarity
    to the natural-language topic descriptions in `topics.md`.
 3. Writes a Markdown digest grouped by topic — the top matches get a one-paragraph
-   summary (written by a headless Claude Code run), the rest form an overflow list.
+   summary (written by a headless Claude Code run) and an illustrative figure where one
+   fits; the rest form an overflow list. Priority topics are guaranteed a slot.
 
 Everything runs locally and deterministically. The only call that leaves your machine
 is the digest-writing step, which uses your logged-in Claude Code CLI.
@@ -41,7 +42,8 @@ Design notes:
 
 ## Requirements
 
-- macOS (uses `launchd`)
+- macOS (uses `launchd`); a Linux port via cron/systemd is included but untested — see
+  [Running on Linux](#running-on-linux)
 - Python 3 with `torch` + `transformers` (built against miniconda at `/opt/miniconda3`;
   `numpy` present, SPECTER2 weights ~440 MB download on first run). Apple-Silicon MPS used
   if available.
@@ -184,7 +186,9 @@ claude -p "$(cat digest_prompt.md)" --permission-mode acceptEdits \
 `topics.md` — one topic per line, `Name: natural-language description` (continuation
 lines may be indented). Descriptions are embedded as semantic anchors; write them as you'd
 describe the topic to a colleague, naming the physics/methods and what to **exclude**
-(e.g. "…not generic cosmology").
+(e.g. "…not generic cosmology"). Prefix a topic name with `*` to make it a **priority
+topic**: its top papers (up to `PRIORITY_K`, above `PRIORITY_FLOOR`) are guaranteed a full
+summary each week, even if the global top-N would otherwise edge them out.
 
 Tuning knobs (constants near the top of `fetch.py`, most also CLI flags):
 
@@ -195,6 +199,8 @@ Tuning knobs (constants near the top of `fetch.py`, most also CLI flags):
 | `OVERFLOW_FLOOR` | 0.33 | min to appear in the overflow list |
 | `GROUP_Z` | 1.5 | per-topic z-score to file a paper under a topic |
 | `ASSIGN_FLOOR` | 0.30 | min similarity for a secondary topic to attach |
+| `PRIORITY_K` | 3 | papers per `*`-priority topic guaranteed a summary |
+| `PRIORITY_FLOOR` | 0.35 | min centered-cosine for a priority-topic paper to qualify |
 
 ## Figures
 
@@ -224,6 +230,7 @@ visually verifies it, and embeds it — or embeds none, so you only get figures 
 | `digest_prompt.md` | Instructions for the headless Claude digest step |
 | `run.sh` | Wrapper: fetch then digest (run by launchd) |
 | `com.user.arxiv-monitor.plist` | launchd schedule (Mon 08:00) |
+| `linux/` | Bash wrapper + systemd/cron files for the (untested) Linux port |
 
 Generated at runtime (gitignored): `shortlist.json`, `state.json`, `embeddings_cache.npz`,
 `digests/`, `logs/`.
@@ -236,5 +243,9 @@ Generated at runtime (gitignored): `shortlist.json`, `state.json`, `embeddings_c
 - Fetch resilience: `fetch.py` retries transient OAI timeouts/network errors with backoff;
   if the fetch still fails, `run.sh` waits ~10 min (`ARXIV_MONITOR_RETRY_WAIT`, default 600s)
   and retries the fetch once before skipping the week. Check `logs/run.log` if a week is missing.
+- Cross-week dedup: the automatic previous-week run skips papers already summarized
+  (tracked in `state.json`), so nothing repeats across consecutive weeks. An explicit week
+  (`./run.sh <date>`, or `fetch.py --week`/`--start`/`--end`) ignores and doesn't update
+  that history, so back-fills and re-runs are repeatable.
 - Recall depends on your topic descriptions: semantic matching forgives phrasing, but a
   topic you never describe won't be found.
