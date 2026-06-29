@@ -53,8 +53,11 @@ Design notes:
 
 ## Setup
 
-1. Clone into `~/arxiv-monitor`. Paths in `run.sh`, the plist, and `digest_prompt.md`
-   assume this location and miniconda at `/opt/miniconda3` — adjust if different.
+1. Clone into `~/arxiv-monitor`. The plist uses `$HOME`, so it needs no per-user editing.
+   `run.sh` defaults to miniconda Python at `/opt/miniconda3` and `claude` at
+   `~/.local/bin/claude`; override with `ARXIV_MONITOR_PY` / `ARXIV_MONITOR_CLAUDE` /
+   `ARXIV_MONITOR_DIR` (e.g. in your shell, or the plist's `EnvironmentVariables`) if your
+   layout differs.
 2. `pip install transformers`
 3. Edit `topics.md` with your interests (format below).
 4. Set an arXiv contact email — either `export ARXIV_CONTACT_EMAIL=you@example.com`

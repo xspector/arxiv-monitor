@@ -6,10 +6,12 @@
     <key>Label</key>
     <string>com.user.arxiv-monitor</string>
 
+    <!-- User-agnostic: launchd sets $HOME, so this works for any user without editing. -->
     <key>ProgramArguments</key>
     <array>
         <string>/bin/zsh</string>
-        <string>/Users/kaa/arxiv-monitor/run.sh</string>
+        <string>-c</string>
+        <string>exec "$HOME/arxiv-monitor/run.sh"</string>
     </array>
 
     <!-- Monday (Weekday 1) at 08:00 local. launchd runs a missed job once on the
@@ -24,9 +26,7 @@
     <key>RunAtLoad</key>
     <false/>
 
-    <key>StandardOutPath</key>
-    <string>/Users/kaa/arxiv-monitor/logs/launchd.out</string>
-    <key>StandardErrorPath</key>
-    <string>/Users/kaa/arxiv-monitor/logs/launchd.err</string>
+    <!-- No StandardOut/ErrorPath: run.sh logs to ~/arxiv-monitor/logs/ itself, which keeps
+         this plist user-agnostic (launchd can't expand $HOME inside path strings). -->
 </dict>
 </plist>

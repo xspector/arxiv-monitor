@@ -3,9 +3,11 @@
 # Invoked by launchd every Monday 08:00 (com.user.arxiv-monitor). Fully local; the
 # digest step uses the logged-in Claude Code auth, so NO ANTHROPIC_API_KEY is needed.
 
-MON="$HOME/arxiv-monitor"
-PY="/opt/miniconda3/bin/python"
-CLAUDE="$HOME/.local/bin/claude"
+# Override these with environment variables if your layout differs (e.g. in the plist's
+# EnvironmentVariables, or your shell): ARXIV_MONITOR_DIR / _PY / _CLAUDE.
+MON="${ARXIV_MONITOR_DIR:-$HOME/arxiv-monitor}"
+PY="${ARXIV_MONITOR_PY:-/opt/miniconda3/bin/python}"
+CLAUDE="${ARXIV_MONITOR_CLAUDE:-$HOME/.local/bin/claude}"
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/opt/miniconda3/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Defensive: allow the headless digest step even if invoked from a Claude session.
 unset CLAUDECODE
