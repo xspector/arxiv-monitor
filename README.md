@@ -17,7 +17,8 @@ Each Monday at 08:00 it:
    fits; the rest form an overflow list. Priority topics are guaranteed a slot.
 
 Everything runs locally and deterministically. The only call that leaves your machine
-is the digest-writing step, which uses your logged-in Claude Code CLI.
+is the digest-writing step, which uses your logged-in Claude Code CLI — swappable for any
+OpenAI-compatible model (see [Alternative model backend](#alternative-model-backend)).
 
 ## How it works
 
@@ -47,7 +48,8 @@ Design notes:
 - Python 3 with `torch` + `transformers` (built against miniconda at `/opt/miniconda3`;
   `numpy` present, SPECTER2 weights ~440 MB download on first run). Apple-Silicon MPS used
   if available.
-- Claude Code CLI (`claude`) logged in via `claude login` — used for the digest step.
+- Claude Code CLI (`claude`) logged in via `claude login` — used for the digest step; or
+  swap in any OpenAI-compatible model (see [Alternative model backend](#alternative-model-backend)).
 
 ## Setup
 
@@ -64,6 +66,8 @@ Design notes:
 5. **Log in to Claude** so the digest step can run unattended — see
    [Authentication](#authentication) below. The short version: run `claude login`
    from a **plain terminal** (not inside a Claude session), then verify it persists.
+   (Prefer a different model? Skip this and use the
+   [Alternative model backend](#alternative-model-backend) instead.)
 6. Install the schedule:
    ```sh
    cp ~/arxiv-monitor/com.user.arxiv-monitor.plist ~/Library/LaunchAgents/
