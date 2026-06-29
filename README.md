@@ -233,5 +233,8 @@ Generated at runtime (gitignored): `shortlist.json`, `state.json`, `embeddings_c
 - The job fires only if the Mac is awake (or wakes) Monday morning and you are logged into
   macOS, so the login Keychain is unlocked for the headless `claude` call.
 - "Previous week" uses arXiv announcement datestamps (Mon–Fri).
+- Fetch resilience: `fetch.py` retries transient OAI timeouts/network errors with backoff;
+  if the fetch still fails, `run.sh` waits ~10 min (`ARXIV_MONITOR_RETRY_WAIT`, default 600s)
+  and retries the fetch once before skipping the week. Check `logs/run.log` if a week is missing.
 - Recall depends on your topic descriptions: semantic matching forgives phrasing, but a
   topic you never describe won't be found.

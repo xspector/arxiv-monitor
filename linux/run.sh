@@ -6,6 +6,7 @@
 #   ARXIV_MONITOR_DIR     project root            (default: ~/arxiv-monitor)
 #   ARXIV_MONITOR_PY      python interpreter      (default: python3 on PATH)
 #   ARXIV_MONITOR_CLAUDE  claude CLI              (default: claude on PATH)
+#   ARXIV_MONITOR_RETRY_WAIT  seconds before the one fetch retry on failure (default: 600)
 
 MON="${ARXIV_MONITOR_DIR:-$HOME/arxiv-monitor}"
 PY="${ARXIV_MONITOR_PY:-python3}"
@@ -25,13 +26,22 @@ TS="$(date +%Y%m%dT%H%M%S)"
 echo "=== run $TS ===" >> "$MON/logs/run.log"
 
 # Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
+# On failure (e.g. a longer arXiv outage), wait and retry the fetch once.
 WEEK_ARG=()
 [ -n "${1:-}" ] && WEEK_ARG=(--week "$1")
-
-"$PY" "$MON/fetch.py" "${WEEK_ARG[@]}" >> "$MON/logs/fetch_$TS.log" 2>&1
-rc=$?
+RETRY_WAIT=${ARXIV_MONITOR_RETRY_WAIT:-600}
+rc=1
+for attempt in 1 2; do
+  "$PY" "$MON/fetch.py" "${WEEK_ARG[@]}" >> "$MON/logs/fetch_$TS.log" 2>&1
+  rc=$?
+  [ "$rc" -eq 0 ] && break
+  if [ "$attempt" -eq 1 ]; then
+    echo "$(date): fetch.py failed (rc=$rc); retrying in ${RETRY_WAIT}s" >> "$MON/logs/run.log"
+    sleep "$RETRY_WAIT"
+  fi
+done
 if [ "$rc" -ne 0 ]; then
-  echo "$(date): fetch.py failed (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
+  echo "$(date): fetch.py failed after retry (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
     >> "$MON/logs/run.log"
   exit "$rc"
 fi
