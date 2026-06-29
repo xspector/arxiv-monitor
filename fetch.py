@@ -66,7 +66,8 @@ PRIORITY_FLOOR = 0.35         # min centered-cosine for a priority-topic paper t
 SUMMARY_FLOOR = 0.40          # min centered-cosine to earn a full summary
 OVERFLOW_FLOOR = 0.33         # min centered-cosine to appear in overflow at all
 PAGE_SLEEP = 3.0
-MAX_503_RETRIES = 6
+OAI_TIMEOUT = 120             # per-request read timeout; a week's OAI page can be slow
+MAX_RETRIES = 5               # retries for HTTP 503 and transient network timeouts
 
 OAI_NS = "{http://www.openarchives.org/OAI/2.0/}"
 ARX_NS = "{http://arxiv.org/OAI/arXiv/}"
@@ -125,19 +126,29 @@ def load_topics(path):
 def oai_request(params):
     url = OAI_ENDPOINT + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    for attempt in range(MAX_503_RETRIES):
+    last = None
+    for attempt in range(MAX_RETRIES):
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=OAI_TIMEOUT) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
+            last = e
             if e.code == 503:
                 wait = int(e.headers.get("Retry-After", 20))
                 sys.stderr.write(f"  arXiv 503; sleeping {wait}s "
-                                 f"(retry {attempt + 1}/{MAX_503_RETRIES})\n")
+                                 f"(retry {attempt + 1}/{MAX_RETRIES})\n")
                 time.sleep(wait)
                 continue
             raise
-    raise RuntimeError("arXiv OAI: exhausted 503 retries")
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            # transient network error or read timeout — back off and retry
+            last = e
+            wait = min(45, 8 * (attempt + 1))
+            sys.stderr.write(f"  network error ({e}); sleeping {wait}s "
+                             f"(retry {attempt + 1}/{MAX_RETRIES})\n")
+            time.sleep(wait)
+            continue
+    raise RuntimeError(f"arXiv OAI: exhausted retries ({last})")
 
 
 def harvest(start, end):
