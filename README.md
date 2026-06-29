@@ -219,6 +219,31 @@ visually verifies it, and embeds it — or embeds none, so you only get figures 
   arXiv's licence — embedding them in your **personal** digest is fine, but don't publish or
   commit them.
 
+## Alternative model backend
+
+By default the digest is written by the headless Claude CLI (no API key). To use a
+**different model**, set `DIGEST_BACKEND=api`: `run.sh` then calls `digest.py`, which talks
+to any **OpenAI-compatible** `/v1/chat/completions` endpoint — OpenAI, Anthropic's compat
+endpoint, or a local server (Ollama `http://localhost:11434/v1`, vLLM, LM Studio,
+llama.cpp). Stdlib only.
+
+```sh
+export DIGEST_BACKEND=api
+export DIGEST_MODEL=gpt-4o-mini                    # or e.g. llama3.1:70b
+export DIGEST_BASE_URL=https://api.openai.com/v1   # or http://localhost:11434/v1
+export DIGEST_API_KEY=sk-...                        # omit for keyless local servers
+./run.sh
+```
+
+Differences from the default Claude backend:
+
+- The digest **structure** (grouping, cross-references, overflow) is assembled in Python, so
+  it works with weaker models — the model only writes each paper's summary paragraph.
+- Figure selection is by **caption** (no vision) here, vs. visual verification with Claude.
+- Summary quality scales with the model you choose.
+- A local model (Ollama/llama.cpp) makes the pipeline **fully local — no API key, no
+  Keychain/login** at all.
+
 ## Files
 
 | File | Purpose |
@@ -228,6 +253,7 @@ visually verifies it, and embeds it — or embeds none, so you only get figures 
 | `figures.py` | Pulls candidate figures from arXiv HTML for the digest agent to pick from |
 | `topics.md` | Topic descriptions (semantic anchors) |
 | `digest_prompt.md` | Instructions for the headless Claude digest step |
+| `digest.py` | Alternative digest backend for any OpenAI-compatible model (`DIGEST_BACKEND=api`) |
 | `run.sh` | Wrapper: fetch then digest (run by launchd) |
 | `com.user.arxiv-monitor.plist` | launchd schedule (Mon 08:00) |
 | `linux/` | Bash wrapper + systemd/cron files for the (untested) Linux port |

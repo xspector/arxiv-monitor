@@ -42,12 +42,18 @@ fi
 "$PY" "$MON/figures.py" >> "$MON/logs/figures_$TS.log" 2>&1 \
   || echo "$(date): figures.py failed (non-fatal); see logs/figures_$TS.log" >> "$MON/logs/run.log"
 
-# 2) Headless Claude writes the grouped Markdown digest from shortlist.json.
-"$CLAUDE" -p "$(cat "$MON/digest_prompt.md")" \
-  --permission-mode acceptEdits \
-  --allowedTools "Read Write" \
-  --add-dir "$MON" \
-  >> "$MON/logs/digest_$TS.log" 2>&1
-rc=$?
+# 2) Digest step. Default = headless Claude (no API key). Set DIGEST_BACKEND=api to use
+#    digest.py with any OpenAI-compatible model (DIGEST_MODEL/DIGEST_BASE_URL/DIGEST_API_KEY).
+if [ "${DIGEST_BACKEND:-claude}" = "api" ]; then
+  "$PY" "$MON/digest.py" >> "$MON/logs/digest_$TS.log" 2>&1
+  rc=$?
+else
+  "$CLAUDE" -p "$(cat "$MON/digest_prompt.md")" \
+    --permission-mode acceptEdits \
+    --allowedTools "Read Write" \
+    --add-dir "$MON" \
+    >> "$MON/logs/digest_$TS.log" 2>&1
+  rc=$?
+fi
 echo "$(date): digest step rc=$rc (see logs/digest_$TS.log)" >> "$MON/logs/run.log"
 exit $rc
