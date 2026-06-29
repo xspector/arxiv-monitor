@@ -1,6 +1,9 @@
 # Personal / local config
 contact_email.txt
 
+# macOS
+.DS_Store
+
 # Generated data / runtime artifacts
 __pycache__/
 *.pyc
