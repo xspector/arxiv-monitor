@@ -13,6 +13,7 @@ empty "figures" list. Stdlib only.
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -30,6 +31,20 @@ N_CANDIDATES = 3                 # figures offered to the agent per paper (raise
 MAX_IMG_BYTES = 6_000_000
 IMG_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 REQUEST_PAUSE = 1.0              # politeness between papers
+
+
+def _ssl_context():
+    """Same rationale as fetch.py's _ssl_context(): prefer certifi's CA bundle so
+    this works out of the box on a python.org-installed Python on macOS, which
+    doesn't wire up root certificates on its own."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+SSL_CONTEXT = _ssl_context()
 
 
 class FigureParser(HTMLParser):
@@ -77,7 +92,7 @@ class FigureParser(HTMLParser):
 
 def _get(url, decode=False, limit=None):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=30, context=SSL_CONTEXT) as r:
         data = r.read(limit) if limit else r.read()
         return (data.decode("utf-8", "replace") if decode else data), r.geturl()
 

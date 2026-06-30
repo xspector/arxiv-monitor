@@ -9,11 +9,9 @@ cross-references, overflow) is deterministic code here, so it works with weaker 
 Stdlib only. Works with any /v1/chat/completions endpoint — OpenAI, Anthropic's compat
 endpoint, or a local server (Ollama http://localhost:11434/v1, vLLM, LM Studio, llama.cpp).
 
-Config via environment:
-    DIGEST_MODEL     model name (required), e.g. gpt-4o-mini, llama3.1:70b
-    DIGEST_BASE_URL  API base (required), e.g. https://api.openai.com/v1
-                     or http://localhost:11434/v1
-    DIGEST_API_KEY   bearer token (optional; omit for keyless local servers)
+Config: edit the [digest] section of config.toml (model, base_url, api_key, timeout,
+max_retries, temperature, max_tokens). The env vars DIGEST_MODEL / DIGEST_BASE_URL /
+DIGEST_API_KEY still override the file if set, so existing setups keep working.
 """
 
 import datetime as dt
@@ -25,15 +23,20 @@ import time
 import urllib.error
 import urllib.request
 
+import config
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHORTLIST_FILE = os.environ.get("DIGEST_SHORTLIST") or os.path.join(HERE, "shortlist.json")
 DIGEST_DIR = os.environ.get("DIGEST_OUT_DIR") or os.path.join(HERE, "digests")
 
-MODEL = os.environ.get("DIGEST_MODEL", "").strip()
-BASE_URL = os.environ.get("DIGEST_BASE_URL", "").strip().rstrip("/")
-API_KEY = os.environ.get("DIGEST_API_KEY", "").strip()
-TIMEOUT = 90
-MAX_RETRIES = 3
+# env var (if set) overrides config.toml; see config.get_str.
+MODEL = config.get_str("digest", "model", env="DIGEST_MODEL")
+BASE_URL = config.get_str("digest", "base_url", env="DIGEST_BASE_URL").rstrip("/")
+API_KEY = config.get_str("digest", "api_key", env="DIGEST_API_KEY")
+TIMEOUT = config.get("digest", "timeout")
+MAX_RETRIES = config.get("digest", "max_retries")
+TEMPERATURE = config.get("digest", "temperature")
+MAX_TOKENS = config.get("digest", "max_tokens")
 
 SYSTEM = (
     "You write a one-paragraph summary of an arXiv high-energy-astrophysics paper for a "
@@ -43,12 +46,12 @@ SYSTEM = (
 )
 
 
-def chat(messages, max_tokens=600):
+def chat(messages, max_tokens=None):
     """One OpenAI-compatible chat completion -> assistant text. Retries transient errors."""
     url = BASE_URL + "/chat/completions"
     body = json.dumps({
         "model": MODEL, "messages": messages,
-        "temperature": 0.3, "max_tokens": max_tokens,
+        "temperature": TEMPERATURE, "max_tokens": max_tokens or MAX_TOKENS,
     }).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if API_KEY:

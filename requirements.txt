@@ -1,0 +1,13 @@
+# Local SPECTER2 embeddings (used by fetch.py for semantic topic matching)
+torch
+transformers
+
+# Optional: fixes "CERTIFICATE_VERIFY_FAILED" on some macOS Python installs
+# (python.org builds that haven't run "Install Certificates.command"). fetch.py
+# and figures.py fall back to the system trust store if this isn't installed.
+certifi
+
+# Optional: only needed for the PDF digest output (make_pdf.py). The markdown
+# digest works without these.
+reportlab
+pillow

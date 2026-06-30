@@ -1,5 +1,7 @@
 # Personal / local config
 contact_email.txt
+# local working copy (tuning + secrets); config.example.toml is tracked
+config.toml
 
 # macOS
 .DS_Store

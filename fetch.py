@@ -21,10 +21,13 @@ import os
 import re
 import sys
 import time
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+
+import config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOPICS_FILE = os.path.join(HERE, "topics.md")
@@ -33,17 +36,20 @@ SHORTLIST_FILE = os.path.join(HERE, "shortlist.json")
 SHORTLIST_DRYRUN = os.path.join(HERE, "shortlist.dryrun.json")
 CACHE_FILE = os.path.join(HERE, "embeddings_cache.npz")
 
-OAI_ENDPOINT = "https://export.arxiv.org/oai2"
-OAI_SET = "physics:astro-ph"
-OAI_PREFIX = "arXiv"
+OAI_ENDPOINT = config.get("arxiv", "oai_endpoint")
+OAI_SET = config.get("arxiv", "oai_set")
+OAI_PREFIX = config.get("arxiv", "oai_prefix")
 
 
 def _arxiv_user_agent():
     """arXiv asks harvesting clients to identify themselves with a contact email so
-    they can reach you about excessive use instead of silently IP-blocking. Sourced
-    from the ARXIV_CONTACT_EMAIL env var, else a local (gitignored) contact_email.txt.
+    they can reach you about excessive use instead of silently IP-blocking. Sourced,
+    in order, from the ARXIV_CONTACT_EMAIL env var, then [arxiv].contact_email in
+    config.toml, then a local (gitignored) contact_email.txt.
     """
     email = os.environ.get("ARXIV_CONTACT_EMAIL", "").strip()
+    if not email:
+        email = str(config.get("arxiv", "contact_email") or "").strip()
     if not email:
         path = os.path.join(HERE, "contact_email.txt")
         if os.path.exists(path):
@@ -51,26 +57,48 @@ def _arxiv_user_agent():
                 email = fh.read().strip()
     if email:
         return f"arxiv-monitor/1.0 (mailto:{email})"
-    sys.stderr.write("NOTE: no arXiv contact email set (ARXIV_CONTACT_EMAIL env var "
-                     "or contact_email.txt) — see README. Proceeding without one.\n")
+    sys.stderr.write("NOTE: no arXiv contact email set (ARXIV_CONTACT_EMAIL env var, "
+                     "config.toml, or contact_email.txt) — see README. Proceeding without one.\n")
     return "arxiv-monitor/1.0"
 
 
 USER_AGENT = _arxiv_user_agent()
 
-TOP_N = 25
-GROUP_Z = 1.5                 # min per-topic z-score for a paper to be filed under a topic
-ASSIGN_FLOOR = 0.30           # min centered-cosine for a SECONDARY topic to attach (primary always kept)
-PRIORITY_K = 3                # guaranteed summaries per '*'-marked priority topic
-PRIORITY_FLOOR = 0.35         # min centered-cosine for a priority-topic paper to be guaranteed
-SUMMARY_FLOOR = 0.40          # min centered-cosine to earn a full summary
-OVERFLOW_FLOOR = 0.33         # min centered-cosine to appear in overflow at all
-PAGE_SLEEP = 3.0
-OAI_TIMEOUT = 120             # per-request read timeout; a week's OAI page can be slow
-MAX_RETRIES = 5               # retries for HTTP 503 and transient network timeouts
+# Tunables — edit these in config.toml, not here (these just read the loaded values).
+TOP_N = config.get("scoring", "top_n")
+GROUP_Z = config.get("scoring", "group_z")                 # min per-topic z-score to file a paper under a topic
+ASSIGN_FLOOR = config.get("scoring", "assign_floor")       # min centered-cosine for a SECONDARY topic to attach
+PRIORITY_K = config.get("priority", "k")                   # guaranteed summaries per '*'-marked priority topic
+PRIORITY_FLOOR = config.get("priority", "floor")           # min centered-cosine for a priority-topic paper to be guaranteed
+SUMMARY_FLOOR = config.get("scoring", "summary_floor")     # min centered-cosine to earn a full summary
+OVERFLOW_FLOOR = config.get("scoring", "overflow_floor")   # min centered-cosine to appear in overflow at all
+PAGE_SLEEP = config.get("arxiv", "page_sleep")
+OAI_TIMEOUT = config.get("arxiv", "oai_timeout")           # per-request read timeout; a week's OAI page can be slow
+MAX_RETRIES = config.get("arxiv", "max_retries")           # retries for HTTP 503 and transient network timeouts
 
 OAI_NS = "{http://www.openarchives.org/OAI/2.0/}"
 ARX_NS = "{http://arxiv.org/OAI/arXiv/}"
+
+
+def _ssl_context():
+    """Build an SSL context with a real CA bundle.
+
+    On macOS, a python.org-installed Python ships its own OpenSSL but doesn't
+    point it at any root certificates until you run that build's "Install
+    Certificates.command" — until then, every HTTPS request fails with
+    CERTIFICATE_VERIFY_FAILED, regardless of this script. Prefer certifi's
+    bundle if it's installed (pip install certifi) so this works out of the
+    box on any Python; fall back to the interpreter's default context
+    otherwise (fine on Homebrew/Linux Python, which use the system store).
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+SSL_CONTEXT = _ssl_context()
 
 
 # --------------------------------------------------------------------------- #
@@ -129,7 +157,7 @@ def oai_request(params):
     last = None
     for attempt in range(MAX_RETRIES):
         try:
-            with urllib.request.urlopen(req, timeout=OAI_TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=OAI_TIMEOUT, context=SSL_CONTEXT) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
             last = e
@@ -141,6 +169,18 @@ def oai_request(params):
                 continue
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            # SSL cert verification failures arrive here wrapped in URLError (or, on
+            # some platforms, as a bare SSLCertVerificationError) — they're not
+            # transient, so fail fast instead of burning all the retries on them.
+            reason = getattr(e, "reason", e)
+            if isinstance(reason, ssl.SSLCertVerificationError) or \
+                    "CERTIFICATE_VERIFY_FAILED" in str(e):
+                raise RuntimeError(
+                    "SSL certificate verification failed and certifi isn't installed "
+                    "to work around it. Run: pip install certifi   (or, if this is a "
+                    "python.org-installed Python, run its 'Install Certificates.command' "
+                    f"in /Applications/Python */). Original error: {e}"
+                )
             # transient network error or read timeout — back off and retry
             last = e
             wait = min(45, 8 * (attempt + 1))

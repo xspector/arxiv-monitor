@@ -27,8 +27,12 @@ launchd (Mon 08:00)
   └─ run.sh
        ├─ fetch.py    → OAI-PMH harvest → SPECTER2 embed + centered-cosine rank → shortlist.json
        ├─ figures.py  → candidate figures+captions from each paper's arXiv HTML → shortlist.json
-       └─ claude -p   → reads shortlist.json + digest_prompt.md, picks/embeds a figure → digests/<week>.md
+       ├─ claude -p   → reads shortlist.json + digest_prompt.md, picks/embeds a figure → digests/<week>.md
+       └─ make_pdf.py → (optional) render that Markdown to digests/<week>.pdf
 ```
+
+All behaviour is driven by **`config.toml`** (see [Configuration](#configuration)); the
+defaults reproduce the pipeline above with no config file present.
 
 Design notes:
 
@@ -45,9 +49,11 @@ Design notes:
 
 - macOS (uses `launchd`); a Linux port via cron/systemd is included but untested — see
   [Running on Linux](#running-on-linux)
-- Python 3 with `torch` + `transformers` (built against miniconda at `/opt/miniconda3`;
-  `numpy` present, SPECTER2 weights ~440 MB download on first run). Apple-Silicon MPS used
-  if available.
+- Python 3.11+ (for the stdlib `tomllib` config reader) with `torch` + `transformers`
+  (built against miniconda at `/opt/miniconda3`; `numpy` present, SPECTER2 weights ~440 MB
+  download on first run). Apple-Silicon MPS used if available. `pip install -r
+  requirements.txt` covers everything; `certifi` (TLS on some macOS Pythons) and `reportlab`
+  + `pillow` (PDF output only) are optional and degrade gracefully if absent.
 - Claude Code CLI (`claude`) logged in via `claude login` — used for the digest step; or
   swap in any OpenAI-compatible model (see [Alternative model backend](#alternative-model-backend)).
 
@@ -58,20 +64,22 @@ Design notes:
    `~/.local/bin/claude`; override with `ARXIV_MONITOR_PY` / `ARXIV_MONITOR_CLAUDE` /
    `ARXIV_MONITOR_DIR` (e.g. in your shell, or the plist's `EnvironmentVariables`) if your
    layout differs.
-2. `pip install transformers`
-3. Edit `topics.md` with your interests (format below).
-4. Set an arXiv contact email — either `export ARXIV_CONTACT_EMAIL=you@example.com`
-   or create a `contact_email.txt` file in the project dir with your address on one
-   line. arXiv asks harvesting clients to identify themselves with a contact so they
-   can email you about excessive use rather than IP-blocking; it's a courtesy, not
-   authentication, and the script still runs without one. `contact_email.txt` is
-   gitignored so your address never leaves your machine.
-5. **Log in to Claude** so the digest step can run unattended — see
+2. `pip install -r requirements.txt`
+3. **(Optional) Tune settings:** `cp config.example.toml config.toml` and edit. Defaults
+   work out of the box, so you can skip this — see [Configuration](#configuration).
+4. Edit `topics.md` with your interests (format below).
+5. Set an arXiv contact email — in `config.toml` (`[arxiv].contact_email`), via
+   `export ARXIV_CONTACT_EMAIL=you@example.com`, or in a `contact_email.txt` file with
+   your address on one line. arXiv asks harvesting clients to identify themselves with a
+   contact so they can email you about excessive use rather than IP-blocking; it's a
+   courtesy, not authentication, and the script still runs without one. Both `config.toml`
+   and `contact_email.txt` are gitignored so your address never leaves your machine.
+6. **Log in to Claude** so the digest step can run unattended — see
    [Authentication](#authentication) below. The short version: run `claude login`
    from a **plain terminal** (not inside a Claude session), then verify it persists.
    (Prefer a different model? Skip this and use the
    [Alternative model backend](#alternative-model-backend) instead.)
-6. Install the schedule:
+7. Install the schedule:
    ```sh
    cp ~/arxiv-monitor/com.user.arxiv-monitor.plist ~/Library/LaunchAgents/
    launchctl bootstrap gui/`id -u` ~/Library/LaunchAgents/com.user.arxiv-monitor.plist
@@ -190,24 +198,52 @@ claude -p "$(cat digest_prompt.md)" --permission-mode acceptEdits \
 
 ## Configuration
 
+All tunable settings live in **`config.toml`**. Copy the tracked template and edit your
+own copy — it's gitignored, so your tuning and any secrets stay out of git:
+
+```sh
+cp config.example.toml config.toml
+```
+
+Every key is optional: anything you omit falls back to a built-in default, so a partial
+`config.toml` (or none at all) reproduces the original behaviour — nothing breaks if the
+file is missing. Precedence, highest first:
+
+> **CLI flag → environment variable → `config.toml` → built-in default**
+
+So `fetch.py --top 40` still wins over the file, and an env var such as `DIGEST_API_KEY`
+still overrides `[digest].api_key`.
+
+### Topics
+
 `topics.md` — one topic per line, `Name: natural-language description` (continuation
 lines may be indented). Descriptions are embedded as semantic anchors; write them as you'd
 describe the topic to a colleague, naming the physics/methods and what to **exclude**
 (e.g. "…not generic cosmology"). Prefix a topic name with `*` to make it a **priority
-topic**: its top papers (up to `PRIORITY_K`, above `PRIORITY_FLOOR`) are guaranteed a full
-summary each week, even if the global top-N would otherwise edge them out.
+topic**: its top papers (up to `[priority].k`, above `[priority].floor`) are guaranteed a
+full summary each week, even if the global top-N would otherwise edge them out.
 
-Tuning knobs (constants near the top of `fetch.py`, most also CLI flags):
+### Tuning knobs (`config.toml`)
 
-| Knob | Default | Meaning |
+| Key | Default | Meaning |
 |---|---|---|
-| `--top` | 25 | max papers given a full summary |
-| `SUMMARY_FLOOR` | 0.40 | min centered-cosine to earn a full summary |
-| `OVERFLOW_FLOOR` | 0.33 | min to appear in the overflow list |
-| `GROUP_Z` | 1.5 | per-topic z-score to file a paper under a topic |
-| `ASSIGN_FLOOR` | 0.30 | min similarity for a secondary topic to attach |
-| `PRIORITY_K` | 3 | papers per `*`-priority topic guaranteed a summary |
-| `PRIORITY_FLOOR` | 0.35 | min centered-cosine for a priority-topic paper to qualify |
+| `[scoring].top_n` | 25 | max papers given a full summary (CLI `--top` overrides) |
+| `[scoring].summary_floor` | 0.40 | min centered-cosine to earn a full summary (CLI `--summary-floor`) |
+| `[scoring].overflow_floor` | 0.33 | min to appear in the overflow list (CLI `--overflow-floor`) |
+| `[scoring].group_z` | 1.5 | per-topic z-score to file a paper under a topic |
+| `[scoring].assign_floor` | 0.30 | min similarity for a secondary topic to attach |
+| `[priority].k` | 3 | papers per `*`-priority topic guaranteed a summary |
+| `[priority].floor` | 0.35 | min centered-cosine for a priority-topic paper to qualify |
+| `[arxiv].oai_timeout` | 120 | per-request OAI read timeout (seconds) |
+| `[arxiv].max_retries` | 5 | retries for HTTP 503 / transient network errors |
+| `[run].digest_backend` | `"claude"` | digest backend: `claude` or `api` ([details](#alternative-model-backend)) |
+| `[run].pdf` | `false` | also render the digest to PDF ([details](#pdf-output)) |
+| `[run].retry_wait_seconds` | 600 | wait before `run.sh` retries the whole pipeline once |
+
+The `[arxiv]` section also holds the OAI endpoint/set/prefix and your `contact_email`; the
+`[digest]` section configures the OpenAI-compatible backend (model, base URL, key, timeout,
+temperature…). The three `[run]` keys are also overridable per-run by the environment
+variables `DIGEST_BACKEND`, `ARXIV_MONITOR_PDF`, and `ARXIV_MONITOR_RETRY_WAIT`.
 
 ## Figures
 
@@ -226,21 +262,43 @@ visually verifies it, and embeds it — or embeds none, so you only get figures 
   arXiv's licence — embedding them in your **personal** digest is fine, but don't publish or
   commit them.
 
+## PDF output
+
+Set `[run].pdf = true` in `config.toml` (or `ARXIV_MONITOR_PDF=1`) to also render the
+Markdown digest to a formatted **PDF** with the figures embedded, written alongside the
+`.md` as `digests/<week>.pdf`. It's off by default and **non-fatal**: if rendering fails —
+or `reportlab`/`pillow` aren't installed — the Markdown digest is still produced. Generate
+one from any existing digest at any time:
+
+```sh
+python make_pdf.py digests/2026-06-22_to_2026-06-26.md
+```
+
+Needs `reportlab` + `pillow` (`pip install -r requirements.txt`).
+
 ## Alternative model backend
 
 By default the digest is written by the headless Claude CLI (no API key). To use a
-**different model**, set `DIGEST_BACKEND=api`: `run.sh` then calls `digest.py`, which talks
-to any **OpenAI-compatible** `/v1/chat/completions` endpoint — OpenAI, Anthropic's compat
+**different model**, set `[run].digest_backend = "api"` in `config.toml` (or
+`DIGEST_BACKEND=api`): `run.sh` then calls `digest.py`, which talks to any
+**OpenAI-compatible** `/v1/chat/completions` endpoint — OpenAI, Anthropic's compat
 endpoint, or a local server (Ollama `http://localhost:11434/v1`, vLLM, LM Studio,
 llama.cpp). Stdlib only.
 
-```sh
-export DIGEST_BACKEND=api
-export DIGEST_MODEL=gpt-4o-mini                    # or e.g. llama3.1:70b
-export DIGEST_BASE_URL=https://api.openai.com/v1   # or http://localhost:11434/v1
-export DIGEST_API_KEY=sk-...                        # omit for keyless local servers
-./run.sh
+Configure it in the `[digest]` section of `config.toml`:
+
+```toml
+[run]
+digest_backend = "api"
+
+[digest]
+model    = "gpt-4o-mini"                 # or e.g. "llama3.1:70b"
+base_url = "https://api.openai.com/v1"   # or "http://localhost:11434/v1"
+api_key  = "sk-..."                       # leave empty for keyless local servers
 ```
+
+The `DIGEST_MODEL` / `DIGEST_BASE_URL` / `DIGEST_API_KEY` environment variables still
+override these if set (handy for keeping a key out of the file).
 
 Differences from the default Claude backend:
 
@@ -259,14 +317,19 @@ Differences from the default Claude backend:
 | `embed.py` | Local SPECTER2 embedding wrapper |
 | `figures.py` | Pulls candidate figures from arXiv HTML for the digest agent to pick from |
 | `topics.md` | Topic descriptions (semantic anchors) |
+| `config.example.toml` | Configuration template — copy to `config.toml` and edit |
+| `config.py` | Loads `config.toml` (with built-in defaults) for the Python scripts |
 | `digest_prompt.md` | Instructions for the headless Claude digest step |
-| `digest.py` | Alternative digest backend for any OpenAI-compatible model (`DIGEST_BACKEND=api`) |
+| `digest.py` | Alternative digest backend for any OpenAI-compatible model (`[run].digest_backend = "api"`) |
+| `make_pdf.py` | Renders a Markdown digest to PDF with figures embedded |
 | `run.sh` | Wrapper: fetch then digest (run by launchd) |
+| `requirements.txt` | Python dependencies (core + optional certifi/PDF) |
 | `com.user.arxiv-monitor.plist` | launchd schedule (Mon 08:00) |
 | `linux/` | Bash wrapper + systemd/cron files for the (untested) Linux port |
 
-Generated at runtime (gitignored): `shortlist.json`, `state.json`, `embeddings_cache.npz`,
-`digests/`, `logs/`.
+Your local `config.toml` is gitignored (holds tuning + secrets); `config.example.toml` is
+tracked. Also generated at runtime and gitignored: `shortlist.json`, `state.json`,
+`embeddings_cache.npz`, `digests/`, `logs/`.
 
 ## Notes
 
@@ -274,8 +337,9 @@ Generated at runtime (gitignored): `shortlist.json`, `state.json`, `embeddings_c
   macOS, so the login Keychain is unlocked for the headless `claude` call.
 - "Previous week" uses arXiv announcement datestamps (Mon–Fri).
 - Fetch resilience: `fetch.py` retries transient OAI timeouts/network errors with backoff;
-  if the fetch still fails, `run.sh` waits ~10 min (`ARXIV_MONITOR_RETRY_WAIT`, default 600s)
-  and retries the fetch once before skipping the week. Check `logs/run.log` if a week is missing.
+  if the fetch still fails, `run.sh` waits ~10 min (`[run].retry_wait_seconds`, default 600s;
+  env `ARXIV_MONITOR_RETRY_WAIT` overrides) and retries the fetch once before skipping the
+  week. Check `logs/run.log` if a week is missing.
 - Cross-week dedup: the automatic previous-week run skips papers already summarized
   (tracked in `state.json`), so nothing repeats across consecutive weeks. An explicit week
   (`./run.sh <date>`, or `fetch.py --week`/`--start`/`--end`) ignores and doesn't update

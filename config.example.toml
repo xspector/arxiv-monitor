@@ -1,0 +1,54 @@
+# arXiv monitor configuration — template.
+#
+# Copy this file to config.toml and edit (config.toml is gitignored, so your
+# tuning and any secrets stay out of git):
+#     cp config.example.toml config.toml
+#
+# Every key is optional: anything you omit falls back to the built-in default
+# shown here (see config.py DEFAULTS), so a partial config.toml is fine. CLI
+# flags and environment variables still override these values.
+
+[arxiv]
+# arXiv asks harvesting clients to identify themselves with a contact email so they
+# can reach you about excessive use instead of silently IP-blocking. It is NOT auth.
+# Leave empty to fall back to the ARXIV_CONTACT_EMAIL env var, then a gitignored
+# contact_email.txt. (Env var wins over this value if both are set.)
+contact_email = ""
+oai_endpoint  = "https://export.arxiv.org/oai2"
+oai_set       = "physics:astro-ph"
+oai_prefix    = "arXiv"
+page_sleep    = 3.0     # seconds between OAI result pages (politeness)
+oai_timeout   = 120     # per-request read timeout (s); a week's page can be slow
+max_retries   = 5       # retries for HTTP 503 and transient network/timeout errors
+
+[scoring]
+# Centered-cosine relevance thresholds (see README "How it works"). Higher = stricter.
+top_n          = 25     # papers selected for full summaries (CLI --top overrides)
+group_z        = 1.5    # min per-topic z-score for a paper to be filed under a topic
+assign_floor   = 0.30   # min score for a SECONDARY topic to attach (primary always kept)
+summary_floor  = 0.40   # min score to earn a full summary (CLI --summary-floor overrides)
+overflow_floor = 0.33   # min score to appear in overflow at all (CLI --overflow-floor overrides)
+
+[priority]
+# Topics marked with a leading '*' in topics.md get up to `k` papers guaranteed a
+# full summary each week (above `floor`), even if absolute scores would edge them out.
+k     = 3
+floor = 0.35
+
+[run]
+# Settings the weekly wrapper (run.sh) reads. Env vars override: DIGEST_BACKEND,
+# ARXIV_MONITOR_PDF, ARXIV_MONITOR_RETRY_WAIT respectively.
+digest_backend     = "claude"  # "claude" (headless CLI, no API key) or "api" (OpenAI-compatible)
+pdf                = false      # also render the digest to a formatted PDF (needs reportlab+pillow)
+retry_wait_seconds = 600        # wait before retrying the whole pipeline once on failure
+
+[digest]
+# Only used when run.digest_backend = "api" (the OpenAI-compatible backend, digest.py).
+# Env vars DIGEST_MODEL / DIGEST_BASE_URL / DIGEST_API_KEY override the first three.
+model       = ""    # e.g. "gpt-4o-mini", "llama3.1:70b"
+base_url    = ""    # e.g. "https://api.openai.com/v1" or "http://localhost:11434/v1"
+api_key     = ""    # bearer token; leave empty for keyless local servers
+timeout     = 90    # per-request timeout (s)
+max_retries = 3     # retries per chat call
+temperature = 0.3
+max_tokens  = 600
