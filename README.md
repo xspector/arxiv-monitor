@@ -346,3 +346,7 @@ tracked. Also generated at runtime and gitignored: `shortlist.json`, `state.json
   that history, so back-fills and re-runs are repeatable.
 - Recall depends on your topic descriptions: semantic matching forgives phrasing, but a
   topic you never describe won't be found.
+
+## License
+
+BSD 3-Clause — see [LICENSE](LICENSE).
