@@ -142,8 +142,10 @@ credential model differ. Ready-to-use files are in [`linux/`](linux/). **These a
 untested on Linux** — verify the schedule fires and the digest writes on your machine.
 
 1. **Wrapper:** use `linux/run.sh` (bash) instead of the macOS zsh `run.sh`. It reads the
-   same `--week`/no-arg interface. Override `ARXIV_MONITOR_PY` (e.g. your conda `python3`),
-   `ARXIV_MONITOR_CLAUDE`, or `ARXIV_MONITOR_DIR` if your layout differs.
+   same `--week`/no-arg interface and is feature-identical — same `config.toml`, digest
+   backends, dedup-state commit and optional PDF step. Override `ARXIV_MONITOR_PY` (e.g.
+   your conda `python3`), `ARXIV_MONITOR_CLAUDE`, or `ARXIV_MONITOR_DIR` if your layout
+   differs.
 
 2. **Schedule** — two options:
    - **systemd user timer (recommended)** — recovers a run missed while the machine was off

@@ -10,5 +10,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=%h/arxiv-monitor/linux/run.sh
+# Tuning, digest backend and PDF output are configured in config.toml (see
+# config.example.toml), not here. Environment= lines still override it if needed.
 # Headless server without `claude login`? Supply the API key here instead:
 # Environment=ANTHROPIC_API_KEY=sk-ant-...
