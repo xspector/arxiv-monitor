@@ -344,6 +344,12 @@ tracked. Also generated at runtime and gitignored: `shortlist.json`, `state.json
   (tracked in `state.json`), so nothing repeats across consecutive weeks. An explicit week
   (`./run.sh <date>`, or `fetch.py --week`/`--start`/`--end`) ignores and doesn't update
   that history, so back-fills and re-runs are repeatable.
+- Dedup state is committed **only after a digest is written**. `fetch.py` stages it in
+  `state.pending.json`; `run.sh` promotes it with `fetch.py --commit-state` once the digest
+  step succeeds. So if the digest fails (auth lapse, crash, machine asleep), `state.json` is
+  left alone and that week is retried rather than silently dropped. If you generate a digest
+  by hand from an existing `shortlist.json`, run `python fetch.py --commit-state` afterwards
+  to advance the state.
 - Recall depends on your topic descriptions: semantic matching forgives phrasing, but a
   topic you never describe won't be found.
 

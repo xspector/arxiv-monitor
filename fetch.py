@@ -8,10 +8,16 @@ for the scheduled agent to summarize. Fully local, no API key. Embeddings are
 cached by arXiv id so re-runs (e.g. tuning thresholds) don't re-embed.
 
 Usage:
-    fetch.py                                    # previous Mon-Fri; writes state + shortlist
+    fetch.py                                    # previous Mon-Fri; shortlist + STAGED state
     fetch.py --dry-run                          # writes nothing to state; prints calibration report
     fetch.py --dry-run --start D --end D        # target a specific window (YYYY-MM-DD)
     fetch.py --top 30 --summary-floor 0.62 --overflow-floor 0.50
+    fetch.py --commit-state                     # promote staged state after a digest is written
+
+Dedup state is two-phase: an automatic run STAGES it in state.pending.json, and run.sh
+promotes it to state.json with --commit-state only once the digest actually exists. A
+failed digest therefore leaves state.json untouched and that week gets retried, rather
+than being silently marked "already summarized". See commit_state().
 """
 
 import argparse
@@ -32,6 +38,11 @@ import config
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOPICS_FILE = os.path.join(HERE, "topics.md")
 STATE_FILE = os.path.join(HERE, "state.json")
+# Cross-week dedup state is staged here first and only promoted to STATE_FILE once the
+# digest has actually been written (`fetch.py --commit-state`, run by run.sh). Committing
+# it at fetch time instead would mean a later digest failure silently marked that week's
+# papers as "already summarized", dropping them from every future digest.
+STATE_PENDING_FILE = os.path.join(HERE, "state.pending.json")
 SHORTLIST_FILE = os.path.join(HERE, "shortlist.json")
 SHORTLIST_DRYRUN = os.path.join(HERE, "shortlist.dryrun.json")
 CACHE_FILE = os.path.join(HERE, "embeddings_cache.npz")
@@ -288,6 +299,34 @@ def format_paper(rec, sep):
     return f"{rec['title']}{sep}{rec['abstract']}"
 
 
+def commit_state():
+    """Promote state.pending.json -> state.json atomically. Returns a process exit code.
+
+    Called via `fetch.py --commit-state` once the digest for the fetched week has actually
+    been written. Splitting the write from the commit makes the failure mode safe: if the
+    digest step dies (auth failure, crash, machine sleeping), the pending file is simply
+    never promoted, so next week's run still sees those papers as unsummarized and they get
+    another chance — instead of being silently deduped away forever.
+
+    A no-op (exit 0) when nothing is pending, so it's safe to call unconditionally and to
+    re-run."""
+    if not os.path.exists(STATE_PENDING_FILE):
+        sys.stderr.write("No pending state to commit.\n")
+        return 0
+    try:                                          # validate before overwriting real state
+        with open(STATE_PENDING_FILE, encoding="utf-8") as fh:
+            pending = json.load(fh)
+        if not isinstance(pending.get("processed_ids"), list):
+            raise ValueError("missing processed_ids")
+    except (json.JSONDecodeError, OSError, ValueError, AttributeError) as e:
+        sys.stderr.write(f"Refusing to commit malformed {STATE_PENDING_FILE}: {e}\n")
+        return 1
+    os.replace(STATE_PENDING_FILE, STATE_FILE)    # atomic on POSIX
+    sys.stderr.write(f"Committed {len(pending['processed_ids'])} processed ids "
+                     f"to {STATE_FILE}\n")
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
@@ -308,7 +347,13 @@ def main():
                     help="min centered-cosine score to be eligible for a full summary")
     ap.add_argument("--overflow-floor", type=float, default=OVERFLOW_FLOOR,
                     help="min centered-cosine score to appear in the overflow list at all")
+    ap.add_argument("--commit-state", action="store_true",
+                    help="promote state.pending.json to state.json and exit; run this only "
+                         "after the digest has been written successfully (run.sh does it "
+                         "for you). No-op if nothing is pending.")
     args = ap.parse_args()
+    if args.commit_state:
+        sys.exit(commit_state())
     if args.top < 1:
         ap.error("--top must be >= 1")
 
@@ -457,8 +502,11 @@ def main():
             "last_window": shortlist["window"],
             "processed_ids": sorted(processed | top_ids | {m["id"] for m in overflow}),
         }
-        json.dump(state, open(STATE_FILE, "w"), indent=2)
-        sys.stderr.write(f"Updated {STATE_FILE}\n")
+        # Staged, NOT committed: `fetch.py --commit-state` promotes this to state.json
+        # after the digest is written. See commit_state() for why.
+        json.dump(state, open(STATE_PENDING_FILE, "w"), indent=2)
+        sys.stderr.write(f"Staged dedup state in {STATE_PENDING_FILE} "
+                         f"(commit with --commit-state after the digest succeeds)\n")
 
     report(shortlist, topics, ranked, args)
 

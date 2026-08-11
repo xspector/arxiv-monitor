@@ -66,6 +66,18 @@ else
 fi
 echo "$(date): digest step rc=$rc (see logs/digest_$TS.log)" >> "$MON/logs/run.log"
 
+# 2a) Commit the cross-week dedup state ONLY now that a digest actually exists. fetch.py
+#     merely stages it (state.pending.json); promoting it here means a failed digest leaves
+#     state.json untouched, so those papers stay eligible for next week's run instead of
+#     being silently deduped away forever.
+if [ $rc -eq 0 ]; then
+  "$PY" "$MON/fetch.py" --commit-state >> "$MON/logs/run.log" 2>&1 \
+    || echo "$(date): --commit-state failed (dedup state not advanced)" >> "$MON/logs/run.log"
+else
+  echo "$(date): digest failed — leaving state.pending.json uncommitted so this week retries" \
+    >> "$MON/logs/run.log"
+fi
+
 # 2b) Optional: render the markdown digest to a formatted PDF (figures embedded).
 #     Enable via [run].pdf = true in config.toml (or ARXIV_MONITOR_PDF=1), and only if
 #     the digest step succeeded — so the default weekly output is unchanged. Needs
