@@ -34,7 +34,7 @@ CONFIG_PATH = os.environ.get("ARXIV_MONITOR_CONFIG") or os.path.join(HERE, "conf
 # config.toml instead.
 DEFAULTS = {
     "arxiv": {
-        "oai_endpoint": "https://export.arxiv.org/oai2",
+        "oai_endpoint": "https://oaipmh.arxiv.org/oai",
         "oai_set": "physics:astro-ph",
         "oai_prefix": "arXiv",
         "contact_email": "",

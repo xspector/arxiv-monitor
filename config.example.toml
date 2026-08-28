@@ -14,7 +14,7 @@
 # Leave empty to fall back to the ARXIV_CONTACT_EMAIL env var, then a gitignored
 # contact_email.txt. (Env var wins over this value if both are set.)
 contact_email = ""
-oai_endpoint  = "https://export.arxiv.org/oai2"
+oai_endpoint  = "https://oaipmh.arxiv.org/oai"
 oai_set       = "physics:astro-ph"
 oai_prefix    = "arXiv"
 page_sleep    = 3.0     # seconds between OAI result pages (politeness)
