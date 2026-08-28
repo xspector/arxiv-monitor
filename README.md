@@ -241,6 +241,8 @@ full summary each week, even if the global top-N would otherwise edge them out.
 | `[run].digest_backend` | `"claude"` | digest backend: `claude` or `api` ([details](#alternative-model-backend)) |
 | `[run].pdf` | `false` | also render the digest to PDF ([details](#pdf-output)) |
 | `[run].retry_wait_seconds` | 600 | wait before `run.sh` retries the whole pipeline once |
+| `[notify].on_failure` | `true` | alert you when a run produces no digest ([details](#failure-notification)) |
+| `[notify].command` | `""` | custom alert command; empty = platform default |
 
 The `[arxiv]` section also holds the OAI endpoint/set/prefix and your `contact_email`; the
 `[digest]` section configures the OpenAI-compatible backend (model, base URL, key, timeout,
@@ -277,6 +279,37 @@ python make_pdf.py digests/2026-06-22_to_2026-06-26.md
 ```
 
 Needs `reportlab` + `pillow` (`pip install -r requirements.txt`).
+
+## Failure notification
+
+A run that produces no digest is easy to miss — you only notice the gap days later. So
+`run.sh` alerts you whenever the fetch or the digest step fails.
+
+Every failure is recorded two ways, regardless of settings:
+
+- a `FAILURE — …` line in `logs/run.log`
+- `logs/LAST_FAILURE` — a persistent marker with the time and reason, cleared
+  automatically by the next successful run
+
+On top of that an active alert fires: a macOS Notification Centre banner, or `notify-send`
+on a Linux desktop. Point `[notify].command` somewhere else to route it — necessary on a
+headless server, which has no desktop notifier:
+
+```toml
+[notify]
+on_failure = true
+command = 'printf "%s\n" "$ARXIV_MONITOR_MESSAGE" | mail -s "arxiv-monitor failed" you@example.com'
+```
+
+The command runs via `sh -c` with the text in `$ARXIV_MONITOR_MESSAGE`. Verify the whole
+path without waiting for a real failure:
+
+```bash
+./run.sh --test-notify
+```
+
+Set `on_failure = false` (or `ARXIV_MONITOR_NOTIFY=0`) to silence the alert — the log line
+and marker file are still written. A failing notifier never changes the run's exit status.
 
 ## Alternative model backend
 
@@ -342,6 +375,8 @@ tracked. Also generated at runtime and gitignored: `shortlist.json`, `state.json
   if the fetch still fails, `run.sh` waits ~10 min (`[run].retry_wait_seconds`, default 600s;
   env `ARXIV_MONITOR_RETRY_WAIT` overrides) and retries the fetch once before skipping the
   week. Check `logs/run.log` if a week is missing.
+- If a Monday goes by with no digest, check `logs/LAST_FAILURE` and `logs/run.log` — a
+  failed run records both and alerts you (see [Failure notification](#failure-notification)).
 - Cross-week dedup: the automatic previous-week run skips papers already summarized
   (tracked in `state.json`), so nothing repeats across consecutive weeks. An explicit week
   (`./run.sh <date>`, or `fetch.py --week`/`--start`/`--end`) ignores and doesn't update

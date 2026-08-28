@@ -42,6 +42,23 @@ digest_backend     = "claude"  # "claude" (headless CLI, no API key) or "api" (O
 pdf                = false      # also render the digest to a formatted PDF (needs reportlab+pillow)
 retry_wait_seconds = 600        # wait before retrying the whole pipeline once on failure
 
+[notify]
+# Alert you when a run fails to produce a digest. Both failure modes that have actually
+# bitten are covered: the fetch dying (arXiv outage or endpoint change) and the digest
+# step dying (lapsed Claude login). Without this you only find out by noticing a missing
+# digest days later. Failures are recorded in logs/run.log and logs/LAST_FAILURE either
+# way; this controls the active alert. Env override: ARXIV_MONITOR_NOTIFY=0/1.
+on_failure = true
+
+# Command run on failure via `sh -c`, with the text in $ARXIV_MONITOR_MESSAGE.
+# Empty = platform default (macOS Notification Centre; Linux notify-send if present).
+# A headless server has no desktop to notify, so set one of these there:
+#   command = 'printf "%s\n" "$ARXIV_MONITOR_MESSAGE" | mail -s "arxiv-monitor failed" you@example.com'
+#   command = 'curl -fsS -d "$ARXIV_MONITOR_MESSAGE" https://ntfy.sh/your-topic'
+# Test it any time with:  ./run.sh --test-notify
+# Env override: ARXIV_MONITOR_NOTIFY_CMD.
+command = ""
+
 [digest]
 # Only used when run.digest_backend = "api" (the OpenAI-compatible backend, digest.py).
 # Env vars DIGEST_MODEL / DIGEST_BASE_URL / DIGEST_API_KEY override the first three.

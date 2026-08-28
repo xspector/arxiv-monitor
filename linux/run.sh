@@ -8,8 +8,11 @@
 #   ARXIV_MONITOR_CLAUDE  claude CLI              (default: claude on PATH)
 #
 # Everything else is configured in config.toml (see config.example.toml): the digest
-# backend, PDF output and the fetch-retry wait. The env vars DIGEST_BACKEND,
-# ARXIV_MONITOR_PDF and ARXIV_MONITOR_RETRY_WAIT still override those config values.
+# backend, PDF output, the fetch-retry wait and failure notification. The env vars
+# DIGEST_BACKEND, ARXIV_MONITOR_PDF, ARXIV_MONITOR_RETRY_WAIT, ARXIV_MONITOR_NOTIFY and
+# ARXIV_MONITOR_NOTIFY_CMD still override those config values.
+#
+# Verify the alert path without waiting for a real failure:  ./run.sh --test-notify
 
 MON="${ARXIV_MONITOR_DIR:-$HOME/arxiv-monitor}"
 PY="${ARXIV_MONITOR_PY:-python3}"
@@ -35,6 +38,39 @@ eval "$("$PY" "$MON/config.py" --sh 2>/dev/null)"
 DIGEST_BACKEND_EFF=${DIGEST_BACKEND:-${CFG_DIGEST_BACKEND:-claude}}
 PDF_ENABLED=${ARXIV_MONITOR_PDF:-${CFG_PDF:-0}}
 RETRY_WAIT=${ARXIV_MONITOR_RETRY_WAIT:-${CFG_RETRY_WAIT:-600}}
+NOTIFY_ON_FAILURE=${ARXIV_MONITOR_NOTIFY:-${CFG_NOTIFY_ON_FAILURE:-1}}
+NOTIFY_CMD=${ARXIV_MONITOR_NOTIFY_CMD:-${CFG_NOTIFY_COMMAND:-}}
+
+# Alert on a run that produced no digest, which is otherwise only noticed days later by
+# the absence of a digest. Always leaves a persistent marker (logs/LAST_FAILURE) plus a
+# run.log line; [notify].on_failure controls the active alert. A headless server has no
+# desktop notifier, so set [notify].command there (mail/curl) — see config.example.toml.
+# Never fatal: a broken notifier must not mask the failure it is reporting.
+notify_failure() {
+  msg="$1"
+  printf '%s\n%s\n' "$(date)" "$msg" > "$MON/logs/LAST_FAILURE"
+  echo "$(date): FAILURE — $msg" >> "$MON/logs/run.log"
+  [ "$NOTIFY_ON_FAILURE" = "1" ] || return 0
+  if [ -n "$NOTIFY_CMD" ]; then
+    ARXIV_MONITOR_MESSAGE="$msg" sh -c "$NOTIFY_CMD" >> "$MON/logs/run.log" 2>&1 \
+      || echo "$(date): notify command failed" >> "$MON/logs/run.log"
+  elif command -v notify-send >/dev/null 2>&1; then
+    notify-send "arXiv monitor" "$msg" >> "$MON/logs/run.log" 2>&1 \
+      || echo "$(date): notify-send failed" >> "$MON/logs/run.log"
+  else
+    echo "$(date): no desktop notifier; set [notify].command in config.toml" \
+      >> "$MON/logs/run.log"
+  fi
+}
+
+# `run.sh --test-notify` fires the notifier and exits, so the alert path can be verified
+# without waiting for a real failure.
+if [ "${1:-}" = "--test-notify" ]; then
+  notify_failure "Test notification from arxiv-monitor — not a real failure."
+  rm -f "$MON/logs/LAST_FAILURE"
+  echo "Sent test notification (see logs/run.log)."
+  exit 0
+fi
 
 # Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
 # On failure (e.g. a longer arXiv outage), wait and retry the fetch once.
@@ -53,6 +89,7 @@ done
 if [ "$rc" -ne 0 ]; then
   echo "$(date): fetch.py failed after retry (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
     >> "$MON/logs/run.log"
+  notify_failure "Fetch failed (rc=$rc) after retry — no digest this week. See logs/fetch_$TS.log"
   exit "$rc"
 fi
 
@@ -85,6 +122,7 @@ if [ "$rc" -eq 0 ]; then
 else
   echo "$(date): digest failed — leaving state.pending.json uncommitted so this week retries" \
     >> "$MON/logs/run.log"
+  notify_failure "Digest failed (rc=$rc) — papers fetched but no digest written. See logs/digest_$TS.log"
 fi
 
 # Optional: render the markdown digest to a formatted PDF (figures embedded). Enable via
@@ -103,5 +141,8 @@ if [ "$PDF_ENABLED" = "1" ] && [ "$rc" -eq 0 ]; then
     echo "$(date): PDF requested but digests/$WIN.md not found; skipping" >> "$MON/logs/run.log"
   fi
 fi
+
+# A clean run clears any marker left by a previous failure.
+[ "$rc" -eq 0 ] && rm -f "$MON/logs/LAST_FAILURE"
 
 exit "$rc"

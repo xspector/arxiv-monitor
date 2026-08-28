@@ -24,6 +24,41 @@ eval "$("$PY" "$MON/config.py" --sh 2>/dev/null)"
 DIGEST_BACKEND_EFF=${DIGEST_BACKEND:-${CFG_DIGEST_BACKEND:-claude}}
 PDF_ENABLED=${ARXIV_MONITOR_PDF:-${CFG_PDF:-0}}
 RETRY_WAIT=${ARXIV_MONITOR_RETRY_WAIT:-${CFG_RETRY_WAIT:-600}}
+NOTIFY_ON_FAILURE=${ARXIV_MONITOR_NOTIFY:-${CFG_NOTIFY_ON_FAILURE:-1}}
+NOTIFY_CMD=${ARXIV_MONITOR_NOTIFY_CMD:-${CFG_NOTIFY_COMMAND:-}}
+
+# Alert on a run that produced no digest. Three of the last nine Mondays failed (arXiv
+# endpoint move, lapsed Claude login twice) and each was only noticed days later by the
+# absence of a digest — this closes that gap. Always leaves a persistent marker
+# (logs/LAST_FAILURE) plus a run.log line; [notify].on_failure controls the active alert.
+# Never fatal: a broken notifier must not mask the failure it is reporting.
+notify_failure() {
+  msg="$1"
+  printf '%s\n%s\n' "$(date)" "$msg" > "$MON/logs/LAST_FAILURE"
+  echo "$(date): FAILURE — $msg" >> "$MON/logs/run.log"
+  [ "$NOTIFY_ON_FAILURE" = "1" ] || return 0
+  if [ -n "$NOTIFY_CMD" ]; then
+    ARXIV_MONITOR_MESSAGE="$msg" sh -c "$NOTIFY_CMD" >> "$MON/logs/run.log" 2>&1 \
+      || echo "$(date): notify command failed" >> "$MON/logs/run.log"
+  elif [ -x /usr/bin/osascript ]; then
+    # message passed as an argument, not interpolated, so quotes in it can't break out
+    /usr/bin/osascript -e 'on run {m, t}' -e 'display notification m with title t' \
+      -e 'end run' "$msg" "arXiv monitor" >> "$MON/logs/run.log" 2>&1 \
+      || echo "$(date): osascript notification failed" >> "$MON/logs/run.log"
+  else
+    echo "$(date): no notifier available; set [notify].command in config.toml" \
+      >> "$MON/logs/run.log"
+  fi
+}
+
+# `run.sh --test-notify` fires the notifier and exits, so the alert path can be verified
+# without waiting for a real failure.
+if [ "${1:-}" = "--test-notify" ]; then
+  notify_failure "Test notification from arxiv-monitor — not a real failure."
+  rm -f "$MON/logs/LAST_FAILURE"
+  echo "Sent test notification (see logs/run.log)."
+  exit 0
+fi
 
 # 1) Deterministic fetch + local SPECTER2 ranking -> shortlist.json (+ state.json).
 #    Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
@@ -44,6 +79,7 @@ done
 if [ $rc -ne 0 ]; then
   echo "$(date): fetch.py failed after retry (rc=$rc); see logs/fetch_$TS.log — skipping digest" \
     >> "$MON/logs/run.log"
+  notify_failure "Fetch failed (rc=$rc) after retry — no digest this week. See logs/fetch_$TS.log"
   exit $rc
 fi
 
@@ -76,6 +112,7 @@ if [ $rc -eq 0 ]; then
 else
   echo "$(date): digest failed — leaving state.pending.json uncommitted so this week retries" \
     >> "$MON/logs/run.log"
+  notify_failure "Digest failed (rc=$rc) — papers fetched but no digest written. See logs/digest_$TS.log"
 fi
 
 # 2b) Optional: render the markdown digest to a formatted PDF (figures embedded).
@@ -94,5 +131,8 @@ if [ "$PDF_ENABLED" = "1" ] && [ $rc -eq 0 ]; then
     echo "$(date): PDF requested but digests/$WIN.md not found; skipping" >> "$MON/logs/run.log"
   fi
 fi
+
+# A clean run clears any marker left by a previous failure.
+[ $rc -eq 0 ] && rm -f "$MON/logs/LAST_FAILURE"
 
 exit $rc

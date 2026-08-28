@@ -15,7 +15,8 @@ environment still wins over [digest].api_key in the file.
 TOML is read with the stdlib tomllib (Python 3.11+); no third-party dependency.
 
 Shell helper: `python config.py --sh` prints the few shell-relevant settings as
-`CFG_*` assignments for run.sh to `eval` (digest backend, PDF toggle, retry wait).
+`CFG_*` assignments for run.sh to `eval` (digest backend, PDF toggle, retry wait,
+failure notification).
 """
 
 import os
@@ -57,6 +58,10 @@ DEFAULTS = {
         "digest_backend": "claude",
         "pdf": False,
         "retry_wait_seconds": 600,
+    },
+    "notify": {
+        "on_failure": True,
+        "command": "",
     },
     "digest": {
         "model": "",
@@ -108,13 +113,20 @@ def get_str(section, key, env=None):
 
 def _emit_shell():
     """Print the shell-relevant settings as CFG_* assignments for run.sh to eval.
-    Kept deliberately tiny and quoted; run.sh layers env-var overrides on top."""
-    backend = str(get("run", "digest_backend") or "claude")
-    pdf = "1" if get("run", "pdf") else "0"
-    retry = int(get("run", "retry_wait_seconds") or 600)
-    print(f"CFG_DIGEST_BACKEND='{backend}'")
-    print(f"CFG_PDF='{pdf}'")
-    print(f"CFG_RETRY_WAIT='{retry}'")
+    Kept deliberately tiny; run.sh layers env-var overrides on top.
+
+    Values go through shlex.quote because [notify].command is arbitrary user shell
+    (it can legitimately contain quotes, $, and spaces) and this output is eval'd."""
+    import shlex
+    emit = {
+        "CFG_DIGEST_BACKEND": str(get("run", "digest_backend") or "claude"),
+        "CFG_PDF": "1" if get("run", "pdf") else "0",
+        "CFG_RETRY_WAIT": str(int(get("run", "retry_wait_seconds") or 600)),
+        "CFG_NOTIFY_ON_FAILURE": "1" if get("notify", "on_failure") else "0",
+        "CFG_NOTIFY_COMMAND": str(get("notify", "command") or ""),
+    }
+    for k, v in emit.items():
+        print(f"{k}={shlex.quote(v)}")
 
 
 if __name__ == "__main__":
