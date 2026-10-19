@@ -57,6 +57,7 @@ DEFAULTS = {
     "run": {
         "digest_backend": "claude",
         "pdf": False,
+        "pdf_dest": "",
         "retry_wait_seconds": 600,
     },
     "notify": {
@@ -121,6 +122,7 @@ def _emit_shell():
     emit = {
         "CFG_DIGEST_BACKEND": str(get("run", "digest_backend") or "claude"),
         "CFG_PDF": "1" if get("run", "pdf") else "0",
+        "CFG_PDF_DEST": os.path.expanduser(str(get("run", "pdf_dest") or "")),
         "CFG_RETRY_WAIT": str(int(get("run", "retry_wait_seconds") or 600)),
         "CFG_NOTIFY_ON_FAILURE": "1" if get("notify", "on_failure") else "0",
         "CFG_NOTIFY_COMMAND": str(get("notify", "command") or ""),

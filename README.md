@@ -240,6 +240,7 @@ full summary each week, even if the global top-N would otherwise edge them out.
 | `[arxiv].max_retries` | 5 | retries for HTTP 503 / transient network errors |
 | `[run].digest_backend` | `"claude"` | digest backend: `claude` or `api` ([details](#alternative-model-backend)) |
 | `[run].pdf` | `false` | also render the digest to PDF ([details](#pdf-output)) |
+| `[run].pdf_dest` | `""` | move the finished PDF here (e.g. a synced folder); empty = leave in `digests/` |
 | `[run].retry_wait_seconds` | 600 | wait before `run.sh` retries the whole pipeline once |
 | `[notify].on_failure` | `true` | alert you when a run produces no digest ([details](#failure-notification)) |
 | `[notify].command` | `""` | custom alert command; empty = platform default |
@@ -279,6 +280,21 @@ python make_pdf.py digests/2026-06-22_to_2026-06-26.md
 ```
 
 Needs `reportlab` + `pillow` (`pip install -r requirements.txt`).
+
+Set `[run].pdf_dest` to have the finished PDF **moved** somewhere else — point it at a
+Dropbox/iCloud/Syncthing folder and each week's digest shows up on your other devices with
+no manual step:
+
+```toml
+[run]
+pdf = true
+pdf_dest = "~/Dropbox/Text/ARXIV-DIGESTS"
+```
+
+A leading `~` is expanded and the folder is created if missing. The move is non-fatal: if
+the destination is unavailable (an unmounted share, say) the PDF is left in `digests/`, the
+run still succeeds, and `logs/run.log` says what happened. Leave `pdf_dest` empty to keep
+PDFs in `digests/`. Env override: `ARXIV_MONITOR_PDF_DEST`.
 
 ## Failure notification
 

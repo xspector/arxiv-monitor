@@ -40,6 +40,12 @@ floor = 0.35
 # ARXIV_MONITOR_PDF, ARXIV_MONITOR_RETRY_WAIT respectively.
 digest_backend     = "claude"  # "claude" (headless CLI, no API key) or "api" (OpenAI-compatible)
 pdf                = false      # also render the digest to a formatted PDF (needs reportlab+pillow)
+# Where the finished PDF should end up. Empty = leave it in digests/. Set this to a synced
+# folder (Dropbox, iCloud, Syncthing) to read the digest on other devices — the PDF is
+# MOVED there, keeping its <window>.pdf name. A leading ~ is expanded. Created if absent;
+# if the move fails (e.g. the folder is offline) the PDF is left in digests/ and the run
+# still succeeds. Env override: ARXIV_MONITOR_PDF_DEST.
+pdf_dest           = ""
 retry_wait_seconds = 600        # wait before retrying the whole pipeline once on failure
 
 [notify]

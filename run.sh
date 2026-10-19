@@ -23,6 +23,8 @@ echo "=== run $TS ===" >> "$MON/logs/run.log"
 eval "$("$PY" "$MON/config.py" --sh 2>/dev/null)"
 DIGEST_BACKEND_EFF=${DIGEST_BACKEND:-${CFG_DIGEST_BACKEND:-claude}}
 PDF_ENABLED=${ARXIV_MONITOR_PDF:-${CFG_PDF:-0}}
+PDF_DEST=${ARXIV_MONITOR_PDF_DEST:-${CFG_PDF_DEST:-}}
+PDF_DEST="${PDF_DEST/#\~/$HOME}"   # config.py already expands ~; this covers the env override
 RETRY_WAIT=${ARXIV_MONITOR_RETRY_WAIT:-${CFG_RETRY_WAIT:-600}}
 NOTIFY_ON_FAILURE=${ARXIV_MONITOR_NOTIFY:-${CFG_NOTIFY_ON_FAILURE:-1}}
 NOTIFY_CMD=${ARXIV_MONITOR_NOTIFY_CMD:-${CFG_NOTIFY_COMMAND:-}}
@@ -124,6 +126,17 @@ if [ "$PDF_ENABLED" = "1" ] && [ $rc -eq 0 ]; then
   if [ -n "$WIN" ] && [ -f "$MON/digests/$WIN.md" ]; then
     if "$PY" "$MON/make_pdf.py" "$MON/digests/$WIN.md" >> "$MON/logs/digest_$TS.log" 2>&1; then
       echo "$(date): wrote digests/$WIN.pdf" >> "$MON/logs/run.log"
+      # Hand the PDF off to a synced folder so it can be read on other devices. Moved,
+      # not copied, so digests/ doesn't accumulate a second copy. Non-fatal: if the
+      # destination is offline the PDF simply stays in digests/ and the run still passes.
+      if [ -n "$PDF_DEST" ]; then
+        if mkdir -p "$PDF_DEST" && mv -f "$MON/digests/$WIN.pdf" "$PDF_DEST/"; then
+          echo "$(date): moved $WIN.pdf -> $PDF_DEST" >> "$MON/logs/run.log"
+        else
+          echo "$(date): could not move $WIN.pdf to $PDF_DEST — left in digests/" \
+            >> "$MON/logs/run.log"
+        fi
+      fi
     else
       echo "$(date): make_pdf.py failed (non-fatal); see logs/digest_$TS.log" >> "$MON/logs/run.log"
     fi
