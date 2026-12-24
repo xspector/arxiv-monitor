@@ -18,3 +18,5 @@ state.pending.json
 fetch.err
 digests/
 logs/
+# claude setup-token token for unattended runs (secret)
+claude_oauth_token.txt

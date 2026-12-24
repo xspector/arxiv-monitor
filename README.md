@@ -121,6 +121,24 @@ session.
    second-terminal check works, you're set; the `launchctl kickstart` above is the final
    end-to-end confirmation (it should write a digest into `digests/`).
 
+**Recommended for the scheduled job: a one-year token.** The `claude login` credential has
+a fixed lifetime and lapses every 4–5 weeks, which costs you a Monday each time. Instead,
+generate a token made for unattended use — it lasts **one year** and is billed to the same
+Claude subscription (Pro, Max, Ultra, Team or Enterprise), not to metered API usage:
+
+```sh
+claude setup-token                          # interactive; prints the token, saves nothing
+cd ~/arxiv-monitor
+pbpaste > claude_oauth_token.txt            # after copying the token; or paste it in an editor
+chmod 600 claude_oauth_token.txt
+```
+
+`run.sh` exports it as `CLAUDE_CODE_OAUTH_TOKEN` whenever the file exists (the file is
+gitignored); without it, the Keychain login below is used as before. The token can't be
+renewed, only replaced: from day 335 every run logs a warning and sends an alert telling you
+to re-run `claude setup-token`. Keep `ANTHROPIC_API_KEY` unset — it outranks the token and
+would switch you to API billing.
+
 **Runtime requirement:** the credential is in your *login* Keychain, which is unlocked only
 while you are logged in to macOS. So on Monday morning the Mac must be **awake (or wake)
 and logged in** — a locked screen is fine, a logged-out machine is not.

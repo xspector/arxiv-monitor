@@ -52,6 +52,13 @@ notify_failure() {
   msg="$1"
   printf '%s\n%s\n' "$(date)" "$msg" > "$MON/logs/LAST_FAILURE"
   echo "$(date): FAILURE — $msg" >> "$MON/logs/run.log"
+  send_alert "$msg"
+}
+
+# Deliver an alert only — no marker file, no FAILURE line. Shared by notify_failure
+# and the token-age warning below.
+send_alert() {
+  msg="$1"
   [ "$NOTIFY_ON_FAILURE" = "1" ] || return 0
   if [ -n "$NOTIFY_CMD" ]; then
     ARXIV_MONITOR_MESSAGE="$msg" sh -c "$NOTIFY_CMD" >> "$MON/logs/run.log" 2>&1 \
@@ -72,6 +79,25 @@ if [ "${1:-}" = "--test-notify" ]; then
   rm -f "$MON/logs/LAST_FAILURE"
   echo "Sent test notification (see logs/run.log)."
   exit 0
+fi
+
+# Unattended auth. The interactive `claude login` credential has a fixed lifetime and
+# lapses every 4-5 weeks; a `claude setup-token` token lasts a year and is billed to the
+# same Claude subscription. Put it in claude_oauth_token.txt (gitignored) and it is used
+# here; with no file, the Keychain login is used as before. A CLAUDE_CODE_OAUTH_TOKEN
+# already in the environment wins. (ANTHROPIC_API_KEY, if set, outranks both — keep it unset.)
+TOKEN_FILE="$MON/claude_oauth_token.txt"
+if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -s "$TOKEN_FILE" ]; then
+  chmod go-rwx "$TOKEN_FILE" 2>/dev/null
+  CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+  export CLAUDE_CODE_OAUTH_TOKEN
+  # The token can't be renewed, only replaced. Warn every run from day 335 (file mtime =
+  # when it was written) so the yearly expiry doesn't become a missed Monday.
+  if [ -n "$(find "$TOKEN_FILE" -mtime +335 2>/dev/null)" ]; then
+    echo "$(date): WARNING — claude_oauth_token.txt is over 335 days old; it expires at one year" \
+      >> "$MON/logs/run.log"
+    send_alert "Claude token for arxiv-monitor expires soon: run 'claude setup-token' and replace claude_oauth_token.txt"
+  fi
 fi
 
 # Optional arg: a date in the target week (e.g. `run.sh 2026-06-08`); default = previous week.
